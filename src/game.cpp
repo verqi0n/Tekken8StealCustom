@@ -29,14 +29,22 @@ constexpr size_t kSetupPlayerInfoStride = 0x84;
 constexpr size_t kSetupCustomize = 0x6E0 + 0x20;
 constexpr size_t kSetupCustomizeStride = 0x6760;
 
+constexpr int kSharedFirstBlock = 60;
+constexpr size_t kGlobalSharedTable = 0x1243C2;
+constexpr size_t kSharedOwner = 0x280;
+constexpr size_t kSharedValid = 0x28A;
+constexpr size_t kSharedGroupStride = 20;
+
 constexpr uint32_t kEmptyItem = 0x5CA40FBD;
 
 // Fallback RVAs for the 2026-11-20 build, used only if the signatures fail.
 constexpr uintptr_t kFallbackMgrRva = 0x9BDCD50;
 constexpr uintptr_t kFallbackBattleRva = 0x9BDC458;
+constexpr uintptr_t kFallbackGlobalSaveRva = 0x9BDC510;
 
 uint8_t** g_mgrGlobal = nullptr;     // CustomizeManager*
 uint8_t** g_battleGlobal = nullptr;  // object owning the battle-setup map
+uint8_t** g_globalSave = nullptr;    // global save data (owners of the shared slots)
 
 // ---------------------------------------------------------------------------
 // Memory helpers (SEH protected: the game may free things under our feet)
@@ -119,8 +127,34 @@ uint8_t* Manager() {
     return mgr;
 }
 
-uint8_t* SavedSlot(uint8_t* mgr, int chara, int slot) {
-    return mgr + kMgrCharaBlocks + chara * kCharaBlockSize + kCharaBlockHeader + slot * kSlotSize;
+// Maps a UI/game slot index to the manager block and the slot inside it.
+bool Resolve(int chara, int index, int& block, int& slot) {
+    if (index < 0 || index >= kTotalSlots) return false;
+    if (IsSharedSlot(index)) {
+        const int shared = index - kSlotsPerCharacter;
+        block = kSharedFirstBlock + shared / kSlotsPerCharacter;
+        slot = shared % kSlotsPerCharacter;
+        return true;
+    }
+    if (chara < 0 || chara >= kSharedFirstBlock) return false;
+    block = chara;
+    slot = index;
+    return true;
+}
+
+uint8_t* SavedSlot(uint8_t* mgr, int block, int slot) {
+    return mgr + kMgrCharaBlocks + block * kCharaBlockSize + kCharaBlockHeader + slot * kSlotSize;
+}
+
+// Returns pointers to the owner/valid bytes of a shared slot.
+bool SharedTableEntry(int index, uint8_t*& owner, uint8_t*& valid) {
+    uint8_t* globalSave = nullptr;
+    if (!g_globalSave || !SafeRead(g_globalSave, globalSave) || !globalSave) return false;
+    const int shared = index - kSlotsPerCharacter;
+    const size_t cell = (shared / kSlotsPerCharacter) * kSharedGroupStride + shared % kSlotsPerCharacter;
+    owner = globalSave + kGlobalSharedTable + kSharedOwner + cell;
+    valid = globalSave + kGlobalSharedTable + kSharedValid + cell;
+    return true;
 }
 
 uint8_t* BattleSetup() {
@@ -188,13 +222,22 @@ bool Init() {
         g_battleGlobal = reinterpret_cast<uint8_t**>(base + kFallbackBattleRva);
     }
 
-    LOG("Manager global at exe+0x%llX, battle global at exe+0x%llX",
+    // mov rsi,[g_globalSave]; test rsi,rsi; jz; mov eax,[rsp+20h]; add rsi,0x1243C2
+    if (uint8_t* m = FindPattern("48 8B 35 ?? ?? ?? ?? 48 85 F6 0F 84 ?? ?? ?? ?? 8B 44 24 20 48 81 C6 C2 43 12 00")) {
+        g_globalSave = reinterpret_cast<uint8_t**>(Rip(m, 3, 7));
+    } else {
+        LOG("Global save signature not found, using fallback RVA");
+        g_globalSave = reinterpret_cast<uint8_t**>(base + kFallbackGlobalSaveRva);
+    }
+
+    LOG("Globals: manager exe+0x%llX, battle exe+0x%llX, global save exe+0x%llX",
         static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_mgrGlobal) - base),
-        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_battleGlobal) - base));
+        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_battleGlobal) - base),
+        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_globalSave) - base));
     return IsReady();
 }
 
-bool IsReady() { return g_mgrGlobal && g_battleGlobal; }
+bool IsReady() { return g_mgrGlobal && g_battleGlobal && g_globalSave; }
 
 bool ReadMatchPlayers(MatchPlayer (&players)[2]) {
     uint8_t* setup = BattleSetup();
@@ -212,12 +255,31 @@ bool ReadMatchPlayers(MatchPlayer (&players)[2]) {
     return true;
 }
 
-bool ReadSlot(int chara, int slot, SlotData& out) {
-    if (chara < 0 || chara >= kMaxCharacters || slot < 0 || slot >= kSlotsPerCharacter) return false;
+bool ReadSlot(int chara, int index, SlotData& out) {
+    int block = 0, slot = 0;
+    if (!Resolve(chara, index, block, slot)) return false;
     uint8_t* mgr = Manager();
     if (!mgr) return false;
     out.assign(kSlotSize, 0);
-    return SafeCopy(out.data(), SavedSlot(mgr, chara, slot), kSlotSize);
+    if (!SafeCopy(out.data(), SavedSlot(mgr, block, slot), kSlotSize)) return false;
+    // A shared slot without an owner is shown as empty by the game.
+    if (IsSharedSlot(index) && SharedSlotOwner(index) < 0) out[kSlotUsedFlag] = 0;
+    return true;
+}
+
+int SharedSlotOwner(int index) {
+    if (!IsSharedSlot(index) || index >= kTotalSlots) return -1;
+    uint8_t* ownerPtr = nullptr;
+    uint8_t* validPtr = nullptr;
+    uint8_t owner = 0, valid = 0;
+    if (!SharedTableEntry(index, ownerPtr, validPtr) || !SafeRead(ownerPtr, owner) || !SafeRead(validPtr, valid))
+        return -1;
+    return valid ? owner : -1;
+}
+
+std::string SlotName(int index) {
+    if (IsSharedSlot(index)) return "Shared slot " + std::to_string(index - kSlotsPerCharacter + 1);
+    return "Slot " + std::to_string(index + 1);
 }
 
 SlotInfo DescribeSlot(const SlotData& data) {
@@ -228,10 +290,22 @@ SlotInfo DescribeSlot(const SlotData& data) {
     return info;
 }
 
-bool WriteSlot(int chara, int slot, const SlotData& data, bool& editorUpdated, std::string& error) {
+bool WriteSlot(int chara, int index, int outfitChara, const SlotData& data, bool& editorUpdated,
+               std::string& error) {
     editorUpdated = false;
-    if (chara < 0 || chara >= kMaxCharacters || slot < 0 || slot >= kSlotsPerCharacter) {
+    int block = 0, slot = 0;
+    if (!Resolve(chara, index, block, slot) || outfitChara < 0 || outfitChara >= kSharedFirstBlock) {
         error = "Invalid character or slot.";
+        return false;
+    }
+    if (!IsSharedSlot(index) && chara != outfitChara) {
+        error = "This outfit belongs to another character.";
+        return false;
+    }
+    uint8_t* ownerPtr = nullptr;
+    uint8_t* validPtr = nullptr;
+    if (IsSharedSlot(index) && !SharedTableEntry(index, ownerPtr, validPtr)) {
+        error = "Shared slot data is not loaded yet.";
         return false;
     }
     if (data.size() != kSlotSize) {
@@ -244,8 +318,8 @@ bool WriteSlot(int chara, int slot, const SlotData& data, bool& editorUpdated, s
         return false;
     }
 
-    uint8_t* block = mgr + kMgrCharaBlocks + chara * kCharaBlockSize;
-    uint8_t* dst = SavedSlot(mgr, chara, slot);
+    uint8_t* blockPtr = mgr + kMgrCharaBlocks + block * kCharaBlockSize;
+    uint8_t* dst = SavedSlot(mgr, block, slot);
 
     // Build the new slot: outfit content + the destination's own trailer
     // (the trailer of a captured slot holds runtime values, not outfit data).
@@ -265,7 +339,7 @@ bool WriteSlot(int chara, int slot, const SlotData& data, bool& editorUpdated, s
         static uint8_t savedBlock[kCharaBlockSize];
         static uint8_t editorBlock[kCharaBlockSize];
         static const uint8_t zeroHeader[kCharaBlockHeader] = {};
-        if (SafeCopy(savedBlock, block, kCharaBlockSize) && SafeCopy(editorBlock, editor, kCharaBlockSize) &&
+        if (SafeCopy(savedBlock, blockPtr, kCharaBlockSize) && SafeCopy(editorBlock, editor, kCharaBlockSize) &&
             memcmp(savedBlock, zeroHeader, kCharaBlockHeader) != 0 &&
             memcmp(savedBlock, editorBlock, kCharaBlockHeader) == 0) {
             int same = 0;
@@ -282,10 +356,20 @@ bool WriteSlot(int chara, int slot, const SlotData& data, bool& editorUpdated, s
         error = "Writing the slot failed.";
         return false;
     }
+    // The first header byte tells whether any slot of the block is in use (the game's own
+    // slot copy maintains it the same way).
+    const uint8_t one = 1;
+    SafeCopy(blockPtr, &one, 1);
+    if (IsSharedSlot(index)) {
+        const uint8_t owner = static_cast<uint8_t>(outfitChara);
+        SafeCopy(ownerPtr, &owner, 1);
+        SafeCopy(validPtr, &one, 1);
+    }
     if (editorMatches) {
         editorUpdated = SafeCopy(editor + kCharaBlockHeader + slot * kSlotSize, merged.data(), kSlotSize);
     }
-    LOG("Wrote chara %d slot %d (editor copy %s)", chara, slot, editorUpdated ? "updated" : "untouched");
+    LOG("Wrote %s (block %d slot %d, outfit chara %d, editor copy %s)", SlotName(index).c_str(), block, slot,
+        outfitChara, editorUpdated ? "updated" : "untouched");
     return true;
 }
 
