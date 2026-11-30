@@ -8,7 +8,7 @@ set "GAME_PLUGINS=C:\Program Files (x86)\Steam\steamapps\common\TEKKEN 8\Polaris
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 
 if defined VCINSTALLDIR goto :build
-for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+for /f "usebackq delims=" %%i in (`call "%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
 if not defined VSDIR (
     echo Visual Studio with the C++ x64 tools was not found.
     goto :error
