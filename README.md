@@ -24,6 +24,15 @@ A character's own slots only accept outfits of that character, because every cha
 different customization items. Shared slots accept an outfit of any character; the slot then
 belongs to that character.
 
+## Locked parts
+
+While you customize a character, a panel in the top-right corner lists the parts of the slot
+being edited that you have not unlocked yet, named in the game's language. When every part is
+unlocked, it says so. Set `ShowLockedParts=0` in `StealCustom.ini` to hide it.
+
+Names in Japanese, Chinese, Korean or Thai use the matching Windows fonts, which are loaded
+when they are first needed. Arabic text is shown with the letters unjoined.
+
 ## Files
 
 Everything is stored next to the mod, in `plugins/StealCustom/`:
@@ -31,7 +40,7 @@ Everything is stored next to the mod, in `plugins/StealCustom/`:
 | Path | Content |
 | --- | --- |
 | `outfits/*.t8outfit` | Saved outfits. You can copy, rename, back up and share them. |
-| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert) and `UiScale` (`0` = automatic). |
+| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic) and `ShowLockedParts` (`1`/`0`). |
 | `StealCustom.log` | Diagnostic log. |
 | `imgui.ini` | Window position and size. |
 
@@ -57,7 +66,12 @@ An ASI loader (such as Ultimate ASI Loader as `dinput8.dll`) must be installed i
   one is stored in the global save data, which is updated when a shared slot is overwritten.
 - `src/render_hook.cpp` hooks `IDXGISwapChain::Present`/`Present1`/`ResizeBuffers` and
   `ID3D12CommandQueue::ExecuteCommandLists` with MinHook to draw the overlay.
+- `src/parts.cpp` finds the customization editor (a global that exists only while editing),
+  decodes the item ids of the slot being edited and asks the game's own lookup functions for
+  each item's record and whether it is unlocked. Names are read from the game's text tables,
+  keyed by a CRC32-based hash of the text key.
 - `src/ui.cpp` contains the window. `src/outfit_store.cpp` reads and writes outfit files.
+  `src/memory.cpp` has the SEH-protected reads and the signature scanner.
 
 The offsets target the game build from 2026-11-20. If an update moves the structures, the
 window shows a warning and `StealCustom.log` reports which signature failed.

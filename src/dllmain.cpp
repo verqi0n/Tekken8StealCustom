@@ -6,6 +6,7 @@
 #include "game.h"
 #include "log.h"
 #include "outfit_store.h"
+#include "parts.h"
 #include "render_hook.h"
 
 namespace {
@@ -31,6 +32,7 @@ DWORD WINAPI MainThread(LPVOID) {
 
     WaitForGameWindow();
     if (!game::Init()) LOG("Game data could not be located");
+    parts::Init();
     if (!render::Install()) LOG("Overlay could not be installed");
     return 0;
 }

@@ -17,6 +17,8 @@
 #include "game.h"
 #include "log.h"
 #include "outfit_store.h"
+#include "parts.h"
+#include "render_hook.h"
 
 namespace ui {
 namespace {
@@ -58,6 +60,11 @@ bool g_openRenamePopup = false;
 bool g_openDeletePopup = false;
 bool g_openApplyPopup = false;
 std::string g_popupError;
+
+// Locked parts panel
+constexpr ULONGLONG kPartsRefreshMs = 300;
+parts::EditorStatus g_editor;
+ULONGLONG g_lastPartsQuery = 0;
 
 // Status line
 std::string g_status;
@@ -571,6 +578,54 @@ void DrawHint() {
     ImGui::Text("StealCustom loaded - press %s to open", key);
     ImGui::End();
 }
+
+// ---------------------------------------------------------------------------
+// Locked parts panel (top-right, while customizing a character)
+// ---------------------------------------------------------------------------
+void RefreshLockedParts() {
+    if (!config::Get().showLockedParts) {
+        g_editor = {};
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_lastPartsQuery < kPartsRefreshMs) return;
+    g_lastPartsQuery = now;
+    g_editor = parts::Query();
+    // Runs before the frame starts, so new characters are in the font atlas when drawing.
+    for (const auto& part : g_editor.locked) render::RequestGlyphs(part.name);
+}
+
+void DrawLockedParts() {
+    if (!g_editor.active) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float pad = 16.0f * g_scale;
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - pad, vp->WorkPos.y + pad), ImGuiCond_Always,
+                            ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.80f);
+    ImGui::Begin("##lockedparts", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings);
+
+    ImGui::TextColored(kAccent, "Locked parts");
+    ImGui::SameLine();
+    std::string where = std::string(game::CharacterName(g_editor.chara)) + " - " + game::SlotName(g_editor.slotIndex);
+    ImGui::TextDisabled("%s", where.c_str());
+    ImGui::Separator();
+
+    if (!g_editor.readOk) {
+        ImGui::TextDisabled("Waiting for the slot data...");
+    } else if (g_editor.locked.empty()) {
+        ImGui::TextColored(kGreen, "All parts are unlocked");
+    } else {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 22.0f);
+        for (const auto& part : g_editor.locked) {
+            ImGui::Bullet();
+            ImGui::TextColored(kRed, "%s", part.name.c_str());
+        }
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::End();
+}
 }  // namespace
 
 void ApplyStyle(float scale) {
@@ -601,19 +656,24 @@ void Tick() {
         g_visible = !g_visible;
         if (g_visible) {
             outfits::Refresh();
+            for (const auto& o : outfits::List()) render::RequestGlyphs(o.name);
             g_slotCacheChara = -1;
             RefreshMatch(true);
         }
     }
     g_keyWasDown = down;
+    RefreshLockedParts();
 }
 
 bool IsVisible() { return g_visible; }
 
-bool WantsRender() { return g_visible || GetTickCount64() - g_startTick < kHintDurationMs; }
+bool WantsRender() {
+    return g_visible || g_editor.active || GetTickCount64() - g_startTick < kHintDurationMs;
+}
 
 void Draw() {
     DrawHint();
+    DrawLockedParts();
     if (!g_visible) return;
 
     const float s = g_scale;
