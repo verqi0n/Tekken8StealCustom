@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -153,6 +154,86 @@ float PickScale(HWND hwnd) {
     return s;
 }
 
+// ---------------------------------------------------------------------------
+// Fonts
+// ---------------------------------------------------------------------------
+// The base font covers Latin, Greek and Cyrillic. Text in other scripts (item names in
+// Japanese, Chinese, Korean, Thai...) adds its characters on demand and the atlas is rebuilt
+// with Windows fonts that contain them.
+float g_fontScale = 1.0f;
+std::set<ImWchar> g_extraGlyphs;
+bool g_fontsDirty = false;
+ImVector<ImWchar> g_glyphRanges;
+ImVector<ImWchar> g_extraRanges;
+
+constexpr ImWchar kBaseRanges[] = {
+    0x0020, 0x024F,  // Latin, Latin-1, Latin Extended-A/B
+    0x0370, 0x03FF,  // Greek
+    0x0400, 0x052F,  // Cyrillic
+    0x2000, 0x206F,  // General punctuation
+    0x20A0, 0x20CF,  // Currency
+    0x2100, 0x214F,  // Letterlike symbols
+    0,
+};
+
+bool InBaseRanges(ImWchar c) {
+    for (int i = 0; kBaseRanges[i]; i += 2) {
+        if (c >= kBaseRanges[i] && c <= kBaseRanges[i + 1]) return true;
+    }
+    return false;
+}
+
+bool FontExists(const char* path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
+
+void BuildFonts() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+
+    ImFontGlyphRangesBuilder builder;
+    builder.AddRanges(kBaseRanges);
+    for (ImWchar c : g_extraGlyphs) builder.AddChar(c);
+    g_glyphRanges.clear();
+    builder.BuildRanges(&g_glyphRanges);
+
+    const float size = 18.0f * g_fontScale;
+    ImFontConfig cfg;
+    cfg.OversampleH = 2;
+    if (FontExists("C:\\Windows\\Fonts\\segoeui.ttf")) {
+        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", size, &cfg, g_glyphRanges.Data);
+    } else {
+        cfg.SizePixels = 13.0f * g_fontScale;
+        io.Fonts->AddFontDefault(&cfg);
+    }
+
+    if (!g_extraGlyphs.empty()) {
+        ImFontGlyphRangesBuilder extra;
+        for (ImWchar c : g_extraGlyphs) extra.AddChar(c);
+        g_extraRanges.clear();
+        extra.BuildRanges(&g_extraRanges);
+        // Glyphs already provided by an earlier font are skipped by ImGui.
+        const char* fallbacks[] = {
+            "C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\malgun.ttf",
+            "C:\\Windows\\Fonts\\LeelawUI.ttf", "C:\\Windows\\Fonts\\seguisym.ttf",
+        };
+        for (const char* path : fallbacks) {
+            if (!FontExists(path)) continue;
+            ImFontConfig merge;
+            merge.MergeMode = true;
+            merge.OversampleH = 1;
+            io.Fonts->AddFontFromFileTTF(path, size, &merge, g_extraRanges.Data);
+        }
+    }
+    g_fontsDirty = false;
+}
+
+void RebuildFontsIfNeeded() {
+    if (!g_fontsDirty) return;
+    WaitForGpu();
+    ImGui_ImplDX12_InvalidateDeviceObjects();  // recreated by the next ImGui_ImplDX12_NewFrame
+    BuildFonts();
+    LOG("Font atlas rebuilt with %u extra glyphs", static_cast<unsigned>(g_extraGlyphs.size()));
+}
+
 bool InitImGui(IDXGISwapChain3* sc) {
     if (FAILED(sc->GetDevice(IID_PPV_ARGS(&g_device)))) return false;
 
@@ -183,14 +264,8 @@ bool InitImGui(IDXGISwapChain3* sc) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     const float scale = PickScale(g_hwnd);
-    ImFontConfig fontCfg;
-    fontCfg.OversampleH = 2;
-    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES) {
-        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f * scale, &fontCfg);
-    } else {
-        fontCfg.SizePixels = 13.0f * scale;
-        io.Fonts->AddFontDefault(&fontCfg);
-    }
+    g_fontScale = scale;
+    BuildFonts();
     ui::ApplyStyle(scale);
 
     ImGui_ImplWin32_Init(g_hwnd);
@@ -243,6 +318,7 @@ void RenderOverlay(IDXGISwapChain3* sc) {
     ui::Tick();
     if (!ui::WantsRender()) return;
 
+    RebuildFontsIfNeeded();
     ImGui::GetIO().MouseDrawCursor = ui::IsVisible();
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -403,6 +479,33 @@ bool Install() {
         MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
     LOG(ok ? "Render hooks installed" : "Failed to install render hooks");
     return ok;
+}
+
+void RequestGlyphs(const std::string& utf8) {
+    const auto* s = reinterpret_cast<const unsigned char*>(utf8.data());
+    const size_t n = utf8.size();
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = s[i];
+        int len = 1;
+        if (cp >= 0xF0) {
+            len = 4;
+            cp &= 0x07;
+        } else if (cp >= 0xE0) {
+            len = 3;
+            cp &= 0x0F;
+        } else if (cp >= 0xC0) {
+            len = 2;
+            cp &= 0x1F;
+        }
+        if (i + len > n) break;
+        for (int k = 1; k < len; ++k) cp = (cp << 6) | (s[i + k] & 0x3F);
+        i += len;
+        if (cp > 0xFFFF) continue;  // ImWchar is 16-bit
+        const ImWchar c = static_cast<ImWchar>(cp);
+        if (InBaseRanges(c) || g_extraGlyphs.count(c)) continue;
+        g_extraGlyphs.insert(c);
+        g_fontsDirty = true;
+    }
 }
 
 void Uninstall() {
