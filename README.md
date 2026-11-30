@@ -10,14 +10,19 @@ Dear ImGui window.
 2. Press **Insert** to open the StealCustom window.
 3. Under **Current match**, click **Save outfit** next to P1 or P2 and give it a name.
 4. Under **Saved outfits**, select an outfit.
-5. Under **Apply to a customization slot**, choose a slot and click **Overwrite slot N**.
+5. Under **Customization slots**, pick a character and a slot, then click **Overwrite**.
+   The slot list contains the character's 10 own slots and the 40 shared slots.
    If the slot already holds a custom outfit, it is saved first as a `Backup - ...` outfit,
    so you can put it back the same way.
 6. Open **Customization**, select that character and slot, and save it. This makes the game
    write the slot to its save file. Until you do this, the change only lives in memory.
 
-An outfit can only be applied to the character it was captured from, because every character
-uses different customization items.
+**Backup** (next to **Overwrite**) saves the selected slot, own or shared, as an outfit in the
+list, without changing anything in the game.
+
+A character's own slots only accept outfits of that character, because every character uses
+different customization items. Shared slots accept an outfit of any character; the slot then
+belongs to that character.
 
 ## Files
 
@@ -48,7 +53,8 @@ An ASI loader (such as Ultimate ASI Loader as `dinput8.dll`) must be installed i
 - `src/game.cpp` finds two globals with byte signatures: the customization manager, which holds
   10 slots of `0x66E0` bytes for each of the 64 characters, and the battle setup, which holds the
   character id and the customization slot of each player. Captures and writes are plain copies of
-  that slot structure.
+  that slot structure. Shared slots live in manager blocks 60-63; the character that owns each
+  one is stored in the global save data, which is updated when a shared slot is overwritten.
 - `src/render_hook.cpp` hooks `IDXGISwapChain::Present`/`Present1`/`ResizeBuffers` and
   `ID3D12CommandQueue::ExecuteCommandLists` with MinHook to draw the overlay.
 - `src/ui.cpp` contains the window. `src/outfit_store.cpp` reads and writes outfit files.

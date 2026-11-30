@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <set>
+#include <vector>
 #include <string>
 
 #include <imgui.h>
@@ -39,8 +41,13 @@ ULONGLONG g_lastMatchRead = 0;
 // Saved outfits
 int g_selected = -1;          // index into outfits::List()
 int g_filterChara = -1;       // -1 = all
-int g_targetSlot = 0;
-game::SlotData g_slotCache[game::kSlotsPerCharacter];
+int g_lastSelected = -2;      // detects selection changes to follow the outfit's character
+
+// Customization slots
+int g_slotChara = -1;         // character whose own slots are listed
+int g_targetSlot = 0;         // 0-9 = character slot, 10-49 = shared slot
+game::SlotData g_slotCache[game::kTotalSlots];
+int g_sharedOwner[game::kTotalSlots];
 int g_slotCacheChara = -1;
 
 // Popups
@@ -104,24 +111,44 @@ void RefreshMatch(bool force) {
 
 void RefreshSlots(int chara) {
     g_slotCacheChara = chara;
-    for (int s = 0; s < game::kSlotsPerCharacter; ++s) {
+    for (int s = 0; s < game::kTotalSlots; ++s) {
         if (!game::ReadSlot(chara, s, g_slotCache[s])) g_slotCache[s].clear();
+        g_sharedOwner[s] = game::IsSharedSlot(s) ? game::SharedSlotOwner(s) : -1;
     }
 }
 
-std::string SlotLabel(int slot) {
-    char buf[96];
-    const game::SlotData& data = g_slotCache[slot];
-    if (data.empty()) {
-        snprintf(buf, sizeof(buf), "Slot %d", slot + 1);
-    } else {
-        const game::SlotInfo info = game::DescribeSlot(data);
-        if (info.used)
-            snprintf(buf, sizeof(buf), "Slot %d  (custom outfit)", slot + 1);
-        else
-            snprintf(buf, sizeof(buf), "Slot %d  (empty)", slot + 1);
+bool SlotUsed(int index) { return game::DescribeSlot(g_slotCache[index]).used; }
+
+// Character whose outfit is stored in a slot (-1 when empty).
+int SlotOwner(int index) {
+    if (!SlotUsed(index)) return -1;
+    return game::IsSharedSlot(index) ? g_sharedOwner[index] : g_slotChara;
+}
+
+std::string SlotLabel(int index) {
+    std::string label = game::SlotName(index);
+    if (g_slotCache[index].empty()) return label;
+    if (!SlotUsed(index)) return label + "  (empty)";
+    if (game::IsSharedSlot(index)) return label + "  (" + game::CharacterName(g_sharedOwner[index]) + ")";
+    return label + "  (custom outfit)";
+}
+
+// Name used for files and messages: "Lili slot 4" or "Shared slot 12".
+std::string SlotTitle(int index) {
+    if (game::IsSharedSlot(index)) return game::SlotName(index);
+    return std::string(game::CharacterName(g_slotChara)) + " slot " + std::to_string(index + 1);
+}
+
+bool BackupSlot(int index, std::string& savedName, std::string& error) {
+    const int owner = SlotOwner(index);
+    if (owner < 0) {
+        error = "The slot is empty.";
+        return false;
     }
-    return buf;
+    std::string base = "Backup - " + SlotTitle(index);
+    if (game::IsSharedSlot(index)) base += std::string(" (") + game::CharacterName(owner) + ")";
+    savedName = UniqueName(base + " - " + Timestamp());
+    return outfits::Save(savedName, owner, g_slotCache[index], error);
 }
 
 bool IsGameFocused() {
@@ -169,8 +196,8 @@ void DoSaveFromMatch() {
 void DoApply() {
     const Outfit* outfit = SelectedOutfit();
     if (!outfit) return;
-    const int chara = outfit->charaId;
-    const int slot = g_targetSlot;
+    const int outfitChara = outfit->charaId;
+    const int index = g_targetSlot;
     const std::string outfitName = outfit->name;
 
     game::SlotData data;
@@ -181,31 +208,40 @@ void DoApply() {
     }
 
     // Keep a copy of what is being replaced.
-    game::SlotData previous;
-    if (game::ReadSlot(chara, slot, previous) && game::DescribeSlot(previous).used) {
-        const std::string backupName =
-            UniqueName("Backup - " + std::string(game::CharacterName(chara)) + " slot " + std::to_string(slot + 1) +
-                       " - " + Timestamp());
-        if (!outfits::Save(backupName, chara, previous, error)) {
+    RefreshSlots(g_slotChara);
+    if (SlotUsed(index)) {
+        std::string backupName;
+        if (!BackupSlot(index, backupName, error)) {
             SetStatus("Could not back up the slot, nothing was changed: " + error, true);
             return;
         }
     }
 
     bool editorUpdated = false;
-    if (!game::WriteSlot(chara, slot, data, editorUpdated, error)) {
+    if (!game::WriteSlot(g_slotChara, index, outfitChara, data, editorUpdated, error)) {
         SetStatus(error, true);
         return;
     }
     SelectByName(outfitName);
-    RefreshSlots(chara);
+    RefreshSlots(g_slotChara);
 
-    char msg[256];
-    snprintf(msg, sizeof(msg),
-             "%s slot %d now uses \"%s\". To keep it after restarting the game, open Customization, "
-             "select %s slot %d and save it.",
-             game::CharacterName(chara), slot + 1, outfitName.c_str(), game::CharacterName(chara), slot + 1);
+    const std::string title = SlotTitle(index);
+    std::string msg = title + " now uses \"" + outfitName + "\". To keep it after restarting the game, open "
+                      "Customization, select " + title;
+    if (game::IsSharedSlot(index)) msg += std::string(" with ") + game::CharacterName(outfitChara);
+    msg += " and save it.";
     SetStatus(msg, false);
+}
+
+void DoBackup() {
+    RefreshSlots(g_slotChara);
+    std::string name, error;
+    if (!BackupSlot(g_targetSlot, name, error)) {
+        SetStatus("Backup failed: " + error, true);
+        return;
+    }
+    SelectByName(name);
+    SetStatus("Saved " + SlotTitle(g_targetSlot) + " as \"" + name + "\".", false);
 }
 
 // ---------------------------------------------------------------------------
@@ -326,35 +362,88 @@ void DrawOutfitList() {
     ImGui::EndDisabled();
 }
 
-void DrawApplySection() {
-    ImGui::SeparatorText("Apply to a customization slot");
-    const Outfit* sel = SelectedOutfit();
-    if (!sel) {
-        ImGui::TextDisabled("Select a saved outfit first.");
-        return;
+// Characters with a known name, sorted alphabetically, for the character picker.
+const std::vector<int>& PickableCharacters() {
+    static std::vector<int> list;
+    if (list.empty()) {
+        for (int c = 0; c < 60; ++c) {
+            if (strncmp(game::CharacterName(c), "Character ", 10) != 0) list.push_back(c);
+        }
+        std::sort(list.begin(), list.end(),
+                  [](int a, int b) { return strcmp(game::CharacterName(a), game::CharacterName(b)) < 0; });
     }
-    const int chara = sel->charaId;
-    if (g_slotCacheChara != chara) RefreshSlots(chara);
+    return list;
+}
 
+void DisabledTooltip(bool disabled, const char* text) {
+    if (disabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", text);
+}
+
+void DrawSlotSection() {
+    ImGui::SeparatorText("Customization slots");
+    const Outfit* sel = SelectedOutfit();
+
+    // Follow the selected outfit's character whenever the selection changes.
+    if (g_selected != g_lastSelected) {
+        g_lastSelected = g_selected;
+        if (sel) g_slotChara = sel->charaId;
+    }
+    if (g_slotChara < 0) g_slotChara = g_matchLoaded ? g_players[0].charaId : PickableCharacters().front();
+    if (g_slotCacheChara != g_slotChara) RefreshSlots(g_slotChara);
+
+    const float labelWidth = ImGui::GetFontSize() * 5.5f;
     ImGui::AlignTextToFramePadding();
-    ImGui::Text("Character: %s", game::CharacterName(chara));
-    HelpMarker("Outfits can only be applied to the character they were captured from, because every "
-               "character uses different customization items.");
-
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
-    if (ImGui::BeginCombo("##slot", SlotLabel(g_targetSlot).c_str())) {
-        for (int s = 0; s < game::kSlotsPerCharacter; ++s) {
-            if (ImGui::Selectable(SlotLabel(s).c_str(), g_targetSlot == s)) g_targetSlot = s;
+    ImGui::TextUnformatted("Character");
+    ImGui::SameLine(labelWidth);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    if (ImGui::BeginCombo("##chara", game::CharacterName(g_slotChara), ImGuiComboFlags_HeightLarge)) {
+        for (int c : PickableCharacters()) {
+            if (ImGui::Selectable(game::CharacterName(c), g_slotChara == c)) g_slotChara = c;
         }
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
-    char label[64];
-    snprintf(label, sizeof(label), "Overwrite slot %d", g_targetSlot + 1);
-    if (ImGui::Button(label)) {
-        RefreshSlots(chara);
+    HelpMarker("Character slots only accept outfits of that character, because every character uses "
+               "different customization items. Shared slots accept an outfit of any character.");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Slot");
+    ImGui::SameLine(labelWidth);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
+    if (ImGui::BeginCombo("##slot", SlotLabel(g_targetSlot).c_str(), ImGuiComboFlags_HeightLargest)) {
+        ImGui::SeparatorText((std::string(game::CharacterName(g_slotChara)) + " slots").c_str());
+        for (int s = 0; s < game::kTotalSlots; ++s) {
+            if (s == game::kSlotsPerCharacter) ImGui::SeparatorText("Shared slots");
+            ImGui::PushID(s);
+            if (ImGui::Selectable(SlotLabel(s).c_str(), g_targetSlot == s)) g_targetSlot = s;
+            if (g_targetSlot == s && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+
+    const bool canOverwrite = sel && (game::IsSharedSlot(g_targetSlot) || sel->charaId == g_slotChara);
+    ImGui::SetCursorPosX(labelWidth);
+    ImGui::BeginDisabled(!canOverwrite);
+    if (ImGui::Button("Overwrite")) {
+        RefreshSlots(g_slotChara);
         g_openApplyPopup = true;
     }
+    ImGui::EndDisabled();
+    std::string why = "Select a saved outfit first.";
+    if (sel) {
+        why = std::string("\"") + sel->name + "\" is a " + game::CharacterName(sel->charaId) + " outfit. Choose one of " +
+              game::CharacterName(sel->charaId) + "'s slots or a shared slot.";
+    }
+    DisabledTooltip(!canOverwrite, why.c_str());
+    if (canOverwrite) ImGui::SetItemTooltip("Write the selected outfit into this slot.");
+
+    ImGui::SameLine();
+    const bool canBackup = SlotUsed(g_targetSlot);
+    ImGui::BeginDisabled(!canBackup);
+    if (ImGui::Button("Backup")) DoBackup();
+    ImGui::EndDisabled();
+    DisabledTooltip(!canBackup, "This slot is empty.");
+    if (canBackup) ImGui::SetItemTooltip("Save this slot as an outfit in the list above.");
 }
 
 // ---------------------------------------------------------------------------
@@ -446,10 +535,10 @@ void DrawPopups() {
         if (!sel) {
             ImGui::CloseCurrentPopup();
         } else {
-            const int chara = sel->charaId;
-            const bool used = game::DescribeSlot(g_slotCache[g_targetSlot]).used;
-            ImGui::Text("Replace %s slot %d with \"%s\"?", game::CharacterName(chara), g_targetSlot + 1,
-                        sel->name.c_str());
+            const bool used = SlotUsed(g_targetSlot);
+            ImGui::Text("Replace %s with \"%s\"?", SlotTitle(g_targetSlot).c_str(), sel->name.c_str());
+            if (game::IsSharedSlot(g_targetSlot))
+                ImGui::TextDisabled("The shared slot will hold a %s outfit.", game::CharacterName(sel->charaId));
             if (used)
                 ImGui::TextDisabled("The current content of the slot is saved as a backup outfit first.");
             else
@@ -543,7 +632,7 @@ void Draw() {
     ImGui::Spacing();
     DrawOutfitList();
     ImGui::Spacing();
-    DrawApplySection();
+    DrawSlotSection();
 
     if (!g_status.empty()) {
         ImGui::Spacing();
