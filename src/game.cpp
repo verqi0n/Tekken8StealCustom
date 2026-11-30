@@ -1,0 +1,339 @@
+#include "game.h"
+
+#include <cstring>
+#include <windows.h>
+
+#include "log.h"
+
+namespace game {
+namespace {
+
+// ---------------------------------------------------------------------------
+// Offsets
+// ---------------------------------------------------------------------------
+constexpr size_t kMgrCharaBlocks = 0x30;
+constexpr size_t kCharaBlockSize = 0x404D0;
+constexpr size_t kCharaBlockHeader = 0x10;
+constexpr size_t kMgrEditorBlock = 0x2927780;
+
+// Game-instance-like global -> unordered_map<int, Holder*>; Holder+8 = battle setup.
+constexpr size_t kMapListHead = 0x50;
+constexpr size_t kMapSize = 0x58;
+constexpr size_t kMapCurrentKey = 0x88;
+constexpr size_t kNodeKey = 0x10;
+constexpr size_t kNodeValue = 0x18;
+constexpr size_t kHolderSetup = 0x08;
+
+constexpr size_t kSetupCharaId = 0x10;
+constexpr size_t kSetupPlayerInfoStride = 0x84;
+constexpr size_t kSetupCustomize = 0x6E0 + 0x20;
+constexpr size_t kSetupCustomizeStride = 0x6760;
+
+constexpr uint32_t kEmptyItem = 0x5CA40FBD;
+
+// Fallback RVAs for the 2026-11-20 build, used only if the signatures fail.
+constexpr uintptr_t kFallbackMgrRva = 0x9BDCD50;
+constexpr uintptr_t kFallbackBattleRva = 0x9BDC458;
+
+uint8_t** g_mgrGlobal = nullptr;     // CustomizeManager*
+uint8_t** g_battleGlobal = nullptr;  // object owning the battle-setup map
+
+// ---------------------------------------------------------------------------
+// Memory helpers (SEH protected: the game may free things under our feet)
+// ---------------------------------------------------------------------------
+bool SafeCopy(void* dst, const void* src, size_t n) {
+    __try {
+        memcpy(dst, src, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+template <typename T>
+bool SafeRead(const void* addr, T& out) {
+    if (reinterpret_cast<uintptr_t>(addr) < 0x10000) return false;
+    return SafeCopy(&out, addr, sizeof(T));
+}
+
+// ---------------------------------------------------------------------------
+// Signature scanning
+// ---------------------------------------------------------------------------
+struct Pattern {
+    std::vector<int> bytes;  // -1 = wildcard
+};
+
+Pattern ParsePattern(const char* text) {
+    Pattern p;
+    for (const char* c = text; *c;) {
+        if (*c == ' ') {
+            ++c;
+        } else if (*c == '?') {
+            p.bytes.push_back(-1);
+            while (*c == '?') ++c;
+        } else {
+            p.bytes.push_back(static_cast<int>(strtol(c, nullptr, 16)));
+            c += 2;
+        }
+    }
+    return p;
+}
+
+uint8_t* FindPattern(const char* text) {
+    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    auto* sec = IMAGE_FIRST_SECTION(nt);
+    const Pattern p = ParsePattern(text);
+    for (int s = 0; s < nt->FileHeader.NumberOfSections; ++s, ++sec) {
+        if (memcmp(sec->Name, ".text", 5) != 0) continue;
+        uint8_t* start = base + sec->VirtualAddress;
+        const size_t size = sec->Misc.VirtualSize;
+        for (size_t i = 0; i + p.bytes.size() <= size; ++i) {
+            bool ok = true;
+            for (size_t j = 0; j < p.bytes.size(); ++j) {
+                if (p.bytes[j] >= 0 && start[i + j] != p.bytes[j]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return start + i;
+        }
+    }
+    return nullptr;
+}
+
+// Resolves a rip-relative operand: `dispOffset` = offset of the disp32 inside the match,
+// `instrEnd` = offset of the end of that instruction.
+uint8_t* Rip(uint8_t* match, int dispOffset, int instrEnd) {
+    const int32_t disp = *reinterpret_cast<int32_t*>(match + dispOffset);
+    return match + instrEnd + disp;
+}
+
+// ---------------------------------------------------------------------------
+// Structure access
+// ---------------------------------------------------------------------------
+uint8_t* Manager() {
+    uint8_t* mgr = nullptr;
+    if (!g_mgrGlobal || !SafeRead(g_mgrGlobal, mgr)) return nullptr;
+    return mgr;
+}
+
+uint8_t* SavedSlot(uint8_t* mgr, int chara, int slot) {
+    return mgr + kMgrCharaBlocks + chara * kCharaBlockSize + kCharaBlockHeader + slot * kSlotSize;
+}
+
+uint8_t* BattleSetup() {
+    uint8_t* owner = nullptr;
+    if (!g_battleGlobal || !SafeRead(g_battleGlobal, owner) || !owner) return nullptr;
+
+    uint64_t size = 0;
+    uint32_t key = 0;
+    uint8_t* head = nullptr;
+    if (!SafeRead(owner + kMapSize, size) || size == 0 || size > 1024) return nullptr;
+    if (!SafeRead(owner + kMapCurrentKey, key) || !SafeRead(owner + kMapListHead, head) || !head) return nullptr;
+
+    uint8_t* node = nullptr;
+    if (!SafeRead(head, node)) return nullptr;
+    for (uint64_t i = 0; node && node != head && i <= size; ++i) {
+        uint32_t nodeKey = 0;
+        if (!SafeRead(node + kNodeKey, nodeKey)) return nullptr;
+        if (nodeKey == key) {
+            uint8_t* holder = nullptr;
+            uint8_t* setup = nullptr;
+            if (!SafeRead(node + kNodeValue, holder) || !holder) return nullptr;
+            if (!SafeRead(holder + kHolderSetup, setup)) return nullptr;
+            return setup;
+        }
+        if (!SafeRead(node, node)) return nullptr;
+    }
+    return nullptr;
+}
+
+int CountCustomParts(const uint8_t* slot) {
+    int parts = 0;
+    auto check = [&](size_t off) {
+        uint32_t id;
+        memcpy(&id, slot + off, 4);
+        if (id != kEmptyItem && id != 0) ++parts;
+    };
+    for (int i = 0; i < 17; ++i) check(0x4 + i * 0x380);
+    for (int i = 0; i < 2; ++i) check(0x3B84 + i * 0x3D0);
+    check(0x4414);
+    return parts;
+}
+}  // namespace
+
+bool Init() {
+    if (IsReady()) return true;
+    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+
+    // CustomizeManager destructor: lea rcx,[rbx+8]; call; lea rax,vtbl; mov [rbx],rax;
+    // mov qword ptr [g_mgr],0; test dil,1; je; mov edx,0x29277A0
+    if (uint8_t* m = FindPattern(
+            "48 8D 4B 08 E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 03 48 C7 05 ?? ?? ?? ?? 00 00 00 00 40 F6 C7 01 74 ?? BA A0 77 92 02")) {
+        g_mgrGlobal = reinterpret_cast<uint8_t**>(Rip(m, 22, 30));
+    } else {
+        LOG("Manager signature not found, using fallback RVA");
+        g_mgrGlobal = reinterpret_cast<uint8_t**>(base + kFallbackMgrRva);
+    }
+
+    // mov rcx,[g_battle]; test rcx,rcx; jz; call GetSetupHolder; test rax,rax; jz;
+    // mov rcx,rax; call; movsx edx, byte ptr [r14+5]
+    if (uint8_t* m = FindPattern(
+            "48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 41 0F BE 56 05")) {
+        g_battleGlobal = reinterpret_cast<uint8_t**>(Rip(m, 3, 7));
+    } else {
+        LOG("Battle signature not found, using fallback RVA");
+        g_battleGlobal = reinterpret_cast<uint8_t**>(base + kFallbackBattleRva);
+    }
+
+    LOG("Manager global at exe+0x%llX, battle global at exe+0x%llX",
+        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_mgrGlobal) - base),
+        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_battleGlobal) - base));
+    return IsReady();
+}
+
+bool IsReady() { return g_mgrGlobal && g_battleGlobal; }
+
+bool ReadMatchPlayers(MatchPlayer (&players)[2]) {
+    uint8_t* setup = BattleSetup();
+    if (!setup) return false;
+    for (int i = 0; i < 2; ++i) {
+        MatchPlayer& p = players[i];
+        p.charaId = -1;
+        p.slot.assign(kSlotSize, 0);
+        int chara = -1;
+        if (!SafeRead(setup + kSetupCharaId + i * kSetupPlayerInfoStride, chara)) return false;
+        if (chara < 0 || chara >= kMaxCharacters) return false;
+        if (!SafeCopy(p.slot.data(), setup + kSetupCustomize + i * kSetupCustomizeStride, kSlotSize)) return false;
+        p.charaId = chara;
+    }
+    return true;
+}
+
+bool ReadSlot(int chara, int slot, SlotData& out) {
+    if (chara < 0 || chara >= kMaxCharacters || slot < 0 || slot >= kSlotsPerCharacter) return false;
+    uint8_t* mgr = Manager();
+    if (!mgr) return false;
+    out.assign(kSlotSize, 0);
+    return SafeCopy(out.data(), SavedSlot(mgr, chara, slot), kSlotSize);
+}
+
+SlotInfo DescribeSlot(const SlotData& data) {
+    SlotInfo info;
+    if (data.size() != kSlotSize) return info;
+    info.used = data[kSlotUsedFlag] != 0;
+    info.customParts = CountCustomParts(data.data());
+    return info;
+}
+
+bool WriteSlot(int chara, int slot, const SlotData& data, bool& editorUpdated, std::string& error) {
+    editorUpdated = false;
+    if (chara < 0 || chara >= kMaxCharacters || slot < 0 || slot >= kSlotsPerCharacter) {
+        error = "Invalid character or slot.";
+        return false;
+    }
+    if (data.size() != kSlotSize) {
+        error = "The outfit file has an unexpected size.";
+        return false;
+    }
+    uint8_t* mgr = Manager();
+    if (!mgr) {
+        error = "Customization data is not loaded yet.";
+        return false;
+    }
+
+    uint8_t* block = mgr + kMgrCharaBlocks + chara * kCharaBlockSize;
+    uint8_t* dst = SavedSlot(mgr, chara, slot);
+
+    // Build the new slot: outfit content + the destination's own trailer
+    // (the trailer of a captured slot holds runtime values, not outfit data).
+    SlotData merged(kSlotSize);
+    if (!SafeCopy(merged.data(), dst, kSlotSize)) {
+        error = "Could not read the destination slot.";
+        return false;
+    }
+    memcpy(merged.data(), data.data(), kSlotUsedFlag);
+    merged[kSlotUsedFlag] = 1;
+
+    // Is the editor working on this character right now? Its block is a full copy of the
+    // character block taken when the editor opened, so compare header + the other slots.
+    uint8_t* editor = nullptr;
+    bool editorMatches = false;
+    if (SafeRead(mgr + kMgrEditorBlock, editor) && editor) {
+        static uint8_t savedBlock[kCharaBlockSize];
+        static uint8_t editorBlock[kCharaBlockSize];
+        static const uint8_t zeroHeader[kCharaBlockHeader] = {};
+        if (SafeCopy(savedBlock, block, kCharaBlockSize) && SafeCopy(editorBlock, editor, kCharaBlockSize) &&
+            memcmp(savedBlock, zeroHeader, kCharaBlockHeader) != 0 &&
+            memcmp(savedBlock, editorBlock, kCharaBlockHeader) == 0) {
+            int same = 0;
+            for (int s = 0; s < kSlotsPerCharacter; ++s) {
+                if (s == slot) continue;
+                const size_t off = kCharaBlockHeader + s * kSlotSize;
+                if (memcmp(savedBlock + off, editorBlock + off, kSlotSize) == 0) ++same;
+            }
+            editorMatches = same >= kSlotsPerCharacter - 2;
+        }
+    }
+
+    if (!SafeCopy(dst, merged.data(), kSlotSize)) {
+        error = "Writing the slot failed.";
+        return false;
+    }
+    if (editorMatches) {
+        editorUpdated = SafeCopy(editor + kCharaBlockHeader + slot * kSlotSize, merged.data(), kSlotSize);
+    }
+    LOG("Wrote chara %d slot %d (editor copy %s)", chara, slot, editorUpdated ? "updated" : "untouched");
+    return true;
+}
+
+const char* CharacterName(int chara) {
+    switch (chara) {
+        case 0: return "Paul";
+        case 1: return "Law";
+        case 2: return "King";
+        case 3: return "Yoshimitsu";
+        case 4: return "Hwoarang";
+        case 5: return "Xiaoyu";
+        case 6: return "Jin";
+        case 7: return "Bryan";
+        case 8: return "Kazuya";
+        case 9: return "Steve";
+        case 10: return "Jack-8";
+        case 11: return "Asuka";
+        case 12: return "Devil Jin";
+        case 13: return "Feng";
+        case 14: return "Lili";
+        case 15: return "Dragunov";
+        case 16: return "Leo";
+        case 17: return "Lars";
+        case 18: return "Alisa";
+        case 19: return "Claudio";
+        case 20: return "Shaheen";
+        case 21: return "Nina";
+        case 22: return "Lee";
+        case 23: return "Kuma";
+        case 24: return "Panda";
+        case 28: return "Zafina";
+        case 29: return "Leroy";
+        case 32: return "Jun";
+        case 33: return "Reina";
+        case 34: return "Azucena";
+        case 35: return "Victor";
+        case 36: return "Raven";
+        case 38: return "Eddy";
+        case 39: return "Lidia";
+        case 40: return "Heihachi";
+        case 41: return "Clive";
+        case 42: return "Anna";
+        case 43: return "Fahkumram";
+        case 44: return "Armor King";
+        default: break;
+    }
+    static thread_local char buf[32];
+    snprintf(buf, sizeof(buf), "Character %d", chara);
+    return buf;
+}
+}  // namespace game
