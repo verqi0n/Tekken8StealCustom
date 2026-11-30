@@ -45,6 +45,11 @@ struct SlotInfo {
 bool Init();
 bool IsReady();
 
+// Raw pointers for other modules (nullptr when not available).
+uint8_t* ManagerPtr();     // customization manager
+uint8_t* GlobalSavePtr();  // global save data
+constexpr size_t kMgrEditorBlockOffset = 0x2927780;  // manager -> editor working block
+
 // Reads the two players of the match currently loaded (replay, versus, online...).
 // Returns false when no match is loaded.
 bool ReadMatchPlayers(MatchPlayer (&players)[2]);

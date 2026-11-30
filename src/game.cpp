@@ -4,9 +4,14 @@
 #include <windows.h>
 
 #include "log.h"
+#include "memory.h"
 
 namespace game {
 namespace {
+using mem::FindPattern;
+using mem::Rip;
+using mem::SafeCopy;
+using mem::SafeRead;
 
 // ---------------------------------------------------------------------------
 // Offsets
@@ -45,78 +50,6 @@ constexpr uintptr_t kFallbackGlobalSaveRva = 0x9BDC510;
 uint8_t** g_mgrGlobal = nullptr;     // CustomizeManager*
 uint8_t** g_battleGlobal = nullptr;  // object owning the battle-setup map
 uint8_t** g_globalSave = nullptr;    // global save data (owners of the shared slots)
-
-// ---------------------------------------------------------------------------
-// Memory helpers (SEH protected: the game may free things under our feet)
-// ---------------------------------------------------------------------------
-bool SafeCopy(void* dst, const void* src, size_t n) {
-    __try {
-        memcpy(dst, src, n);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-template <typename T>
-bool SafeRead(const void* addr, T& out) {
-    if (reinterpret_cast<uintptr_t>(addr) < 0x10000) return false;
-    return SafeCopy(&out, addr, sizeof(T));
-}
-
-// ---------------------------------------------------------------------------
-// Signature scanning
-// ---------------------------------------------------------------------------
-struct Pattern {
-    std::vector<int> bytes;  // -1 = wildcard
-};
-
-Pattern ParsePattern(const char* text) {
-    Pattern p;
-    for (const char* c = text; *c;) {
-        if (*c == ' ') {
-            ++c;
-        } else if (*c == '?') {
-            p.bytes.push_back(-1);
-            while (*c == '?') ++c;
-        } else {
-            p.bytes.push_back(static_cast<int>(strtol(c, nullptr, 16)));
-            c += 2;
-        }
-    }
-    return p;
-}
-
-uint8_t* FindPattern(const char* text) {
-    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    auto* sec = IMAGE_FIRST_SECTION(nt);
-    const Pattern p = ParsePattern(text);
-    for (int s = 0; s < nt->FileHeader.NumberOfSections; ++s, ++sec) {
-        if (memcmp(sec->Name, ".text", 5) != 0) continue;
-        uint8_t* start = base + sec->VirtualAddress;
-        const size_t size = sec->Misc.VirtualSize;
-        for (size_t i = 0; i + p.bytes.size() <= size; ++i) {
-            bool ok = true;
-            for (size_t j = 0; j < p.bytes.size(); ++j) {
-                if (p.bytes[j] >= 0 && start[i + j] != p.bytes[j]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) return start + i;
-        }
-    }
-    return nullptr;
-}
-
-// Resolves a rip-relative operand: `dispOffset` = offset of the disp32 inside the match,
-// `instrEnd` = offset of the end of that instruction.
-uint8_t* Rip(uint8_t* match, int dispOffset, int instrEnd) {
-    const int32_t disp = *reinterpret_cast<int32_t*>(match + dispOffset);
-    return match + instrEnd + disp;
-}
 
 // ---------------------------------------------------------------------------
 // Structure access
@@ -238,6 +171,14 @@ bool Init() {
 }
 
 bool IsReady() { return g_mgrGlobal && g_battleGlobal && g_globalSave; }
+
+uint8_t* ManagerPtr() { return Manager(); }
+
+uint8_t* GlobalSavePtr() {
+    uint8_t* globalSave = nullptr;
+    if (!g_globalSave || !SafeRead(g_globalSave, globalSave)) return nullptr;
+    return globalSave;
+}
 
 bool ReadMatchPlayers(MatchPlayer (&players)[2]) {
     uint8_t* setup = BattleSetup();
