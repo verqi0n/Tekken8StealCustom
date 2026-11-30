@@ -12,7 +12,10 @@
 //   item id    = Decode(&slotEntry)                 (ids are stored obfuscated)
 //   record     = FindItem(itemDb, chara, item id)   (+0x08 internal name, +0x30 text key,
 //                                                    +0x94 unlock id)
-//   locked     = IsLockable(unlock id) && !bit(unlock id) in the unlock table
+//   locked     = unlock id != 0 && its bit in the unlock table is clear
+// The bit is set for owned parts: default parts always have it, shop parts once bought,
+// reward parts once earned. (The game's save-data check skips shop parts on purpose, so it
+// cannot be used to tell whether a part is owned.)
 // The display name comes from the game's text tables (current game language).
 namespace parts {
 

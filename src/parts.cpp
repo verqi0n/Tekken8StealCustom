@@ -15,11 +15,9 @@ using mem::SafeRead;
 
 using DecodeFn = uint32_t(__fastcall*)(const uint32_t* storedId);
 using FindItemFn = const uint8_t*(__fastcall*)(void* itemDb, int chara, uint32_t itemId);
-using IsLockableFn = bool(__fastcall*)(void* unused, uint32_t unlockId);
 
 DecodeFn g_decode = nullptr;
 FindItemFn g_findItem = nullptr;
-IsLockableFn g_isLockable = nullptr;
 uint8_t** g_itemDb = nullptr;
 uint8_t** g_editor = nullptr;
 uint8_t** g_textManager = nullptr;
@@ -79,14 +77,6 @@ const uint8_t* CallFindItem(void* db, int chara, uint32_t item) {
         return g_findItem(db, chara, item);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
-    }
-}
-
-bool CallIsLockable(void* db, uint32_t unlockId) {
-    __try {
-        return g_isLockable(db, unlockId);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
     }
 }
 
@@ -192,11 +182,6 @@ bool Init() {
     if (uint8_t* m = mem::FindPattern("44 8B C5 8B D0 48 8B CF E8 ?? ?? ?? ?? 48 85 C0 74 ?? 8B 80 94 00 00 00")) {
         g_findItem = reinterpret_cast<FindItemFn>(mem::Rip(m, 9, 13));
     }
-    // Save-data unlock check: mov edx,ebp; mov rcx,r15; call IsLockable; test al,al; jz;
-    // mov edx,ebp; mov rcx,r12; call IsUnlocked
-    if (uint8_t* m = mem::FindPattern("8B D5 49 8B CF E8 ?? ?? ?? ?? 84 C0 74 ?? 8B D5 49 8B CC E8")) {
-        g_isLockable = reinterpret_cast<IsLockableFn>(mem::Rip(m, 6, 10));
-    }
     // Editor constructor: mov rax,[rsi+6E90h]; mov [rsi+6E98h],rax; mov [g_editor],rsi; mov rax,rsi
     if (uint8_t* m = mem::FindPattern("48 8B 86 90 6E 00 00 48 89 86 98 6E 00 00 48 89 35 ?? ?? ?? ?? 48 8B C6")) {
         g_editor = reinterpret_cast<uint8_t**>(mem::Rip(m, 17, 21));
@@ -207,9 +192,9 @@ bool Init() {
         g_textManager = reinterpret_cast<uint8_t**>(mem::Rip(m, 3, 7));
     }
 
-    g_ready = g_decode && g_findItem && g_isLockable && g_itemDb && g_editor && g_textManager;
-    LOG("Locked-parts support %s (decode %d, find %d, lockable %d, itemDb %d, editor %d, text %d)",
-        g_ready ? "ready" : "unavailable", g_decode != nullptr, g_findItem != nullptr, g_isLockable != nullptr,
+    g_ready = g_decode && g_findItem && g_itemDb && g_editor && g_textManager;
+    LOG("Locked-parts support %s (decode %d, find %d, itemDb %d, editor %d, text %d)",
+        g_ready ? "ready" : "unavailable", g_decode != nullptr, g_findItem != nullptr,
         g_itemDb != nullptr, g_editor != nullptr, g_textManager != nullptr);
     return g_ready;
 }
@@ -252,7 +237,7 @@ EditorStatus Query() {
             if (itemId == 0 || !seen.insert(itemId).second) continue;
             const CachedItem& item = Describe(db, chara, itemId);
             if (!item.found || item.unlockId == 0) continue;
-            if (IsUnlocked(globalSave, item.unlockId) || !CallIsLockable(db, item.unlockId)) continue;
+            if (IsUnlocked(globalSave, item.unlockId)) continue;
             status.locked.push_back({itemId, item.name});
         }
     }
