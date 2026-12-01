@@ -20,6 +20,7 @@
 #include "outfit_store.h"
 #include "parts.h"
 #include "render_hook.h"
+#include "unlock.h"
 
 namespace ui {
 namespace {
@@ -632,7 +633,7 @@ void DrawLockedParts() {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings);
 
-    ImGui::TextColored(kAccent, "Locked parts");
+    ImGui::TextColored(kAccent, unlock::IsActive() ? "Parts you do not own" : "Locked parts");
     ImGui::SameLine();
     std::string where = std::string(game::CharacterName(g_editor.chara)) + " - " + game::SlotName(g_editor.slotIndex);
     ImGui::TextDisabled("%s", where.c_str());
@@ -641,7 +642,7 @@ void DrawLockedParts() {
     if (!g_editor.readOk) {
         ImGui::TextDisabled("Waiting for the slot data...");
     } else if (g_editor.locked.empty()) {
-        ImGui::TextColored(kGreen, "All parts are unlocked");
+        ImGui::TextColored(kGreen, "You own every part of this outfit");
     } else {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 22.0f);
         for (const auto& part : g_editor.locked) {
@@ -651,6 +652,7 @@ void DrawLockedParts() {
         if (outbound::IsActive()) ImGui::TextDisabled("Other players will see the default costume.");
         ImGui::PopTextWrapPos();
     }
+    if (unlock::IsActive()) ImGui::TextDisabled("Every part can be equipped while customizing.");
     ImGui::End();
 }
 }  // namespace
