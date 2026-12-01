@@ -31,8 +31,9 @@ constexpr size_t kHolderSetup = 0x08;
 
 constexpr size_t kSetupCharaId = 0x10;
 constexpr size_t kSetupPlayerInfoStride = 0x84;
-constexpr size_t kSetupCustomize = 0x6E0 + 0x20;
-constexpr size_t kSetupCustomizeStride = 0x6760;
+constexpr size_t kSetupCustomize = 0x6E0 + kEntrySlot;
+constexpr size_t kSetupCustomizeStride = kEntrySize;
+constexpr int kSetupEntries = 3;
 
 constexpr int kSharedFirstBlock = 60;
 constexpr size_t kGlobalSharedTable = 0x1243C2;
@@ -129,6 +130,36 @@ int CountCustomParts(const uint8_t* slot) {
     check(0x4414);
     return parts;
 }
+
+// The stored item ids of a slot, in a fixed order.
+constexpr int kMaxItems = 32;
+struct ItemIds {
+    uint32_t id[kMaxItems] = {};
+    bool any = false;  // at least one item is set
+};
+
+bool ReadItemIds(const uint8_t* slot, ItemIds& out) {
+    int n = 0;
+    out.any = false;
+    for (const ItemRange& range : kItemRanges) {
+        for (int i = 0; i < range.count && n < kMaxItems; ++i, ++n) {
+            if (!SafeRead(slot + range.first + i * range.stride, out.id[n])) return false;
+            if (out.id[n] != 0 && out.id[n] != kEmptyItem) out.any = true;
+        }
+    }
+    return true;
+}
+
+bool SameItems(const ItemIds& a, const uint8_t* slot) {
+    ItemIds b;
+    return ReadItemIds(slot, b) && memcmp(a.id, b.id, sizeof(a.id)) == 0;
+}
+
+int SetupCharacter(uint8_t* setup, int player) {
+    int chara = -1;
+    if (!SafeRead(setup + kSetupCharaId + player * kSetupPlayerInfoStride, chara)) return -1;
+    return chara >= 0 && chara < kSharedFirstBlock ? chara : -1;
+}
 }  // namespace
 
 bool Init() {
@@ -216,6 +247,44 @@ int SharedSlotOwner(int index) {
     if (!SharedTableEntry(index, ownerPtr, validPtr) || !SafeRead(ownerPtr, owner) || !SafeRead(validPtr, valid))
         return -1;
     return valid ? owner : -1;
+}
+
+int OutfitCharacter(const uint8_t* slotAddress, const uint8_t* slot) {
+    uint8_t* setup = BattleSetup();
+    if (setup) {
+        for (int i = 0; i < kSetupEntries; ++i) {
+            if (slotAddress == setup + kSetupCustomize + i * kSetupCustomizeStride) return SetupCharacter(setup, i);
+        }
+    }
+
+    // Not a slot of the live match: look for the same outfit by its items.
+    ItemIds ids;
+    if (!ReadItemIds(slot, ids) || !ids.any) return -1;
+    if (setup) {
+        for (int i = 0; i < kSetupEntries; ++i) {
+            if (!SameItems(ids, setup + kSetupCustomize + i * kSetupCustomizeStride)) continue;
+            const int chara = SetupCharacter(setup, i);
+            if (chara >= 0) return chara;
+        }
+    }
+    uint8_t* mgr = Manager();
+    if (!mgr) return -1;
+    for (int block = 0; block < kMaxCharacters; ++block) {
+        for (int s = 0; s < kSlotsPerCharacter; ++s) {
+            const uint8_t* saved = SavedSlot(mgr, block, s);
+            uint8_t used = 0;
+            if (!SafeRead(saved + kSlotUsedFlag, used) || !used || !SameItems(ids, saved)) continue;
+            if (block < kSharedFirstBlock) return block;
+            const int owner = SharedSlotOwner(kSlotsPerCharacter + (block - kSharedFirstBlock) * kSlotsPerCharacter + s);
+            if (owner >= 0 && owner < kSharedFirstBlock) return owner;
+        }
+    }
+    return -1;
+}
+
+bool SameOutfitItems(const uint8_t* slotA, const uint8_t* slotB) {
+    ItemIds ids;
+    return ReadItemIds(slotA, ids) && ids.any && SameItems(ids, slotB);
 }
 
 std::string SlotName(int index) {

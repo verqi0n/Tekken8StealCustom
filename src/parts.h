@@ -34,4 +34,8 @@ struct EditorStatus {
 
 bool Init();
 EditorStatus Query();
+
+// Lists the locked parts of a customization slot (game::kSlotSize readable bytes) worn by
+// `chara`. Returns false when the game's item data is not available. Safe from any thread.
+bool LockedInSlot(int chara, const uint8_t* slot, std::vector<LockedPart>& locked);
 }  // namespace parts

@@ -1,5 +1,6 @@
 #include "parts.h"
 
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <windows.h>
@@ -46,22 +47,13 @@ constexpr size_t kNodeHash = 0x10;
 constexpr size_t kNodeEntry = 0x18;
 constexpr size_t kEntryValue = 0x10;
 
-// Item entries of a slot (same walk as the game's "list all used items" function).
-struct EntryRange {
-    size_t first;
-    size_t stride;
-    int count;
-};
-constexpr EntryRange kEntries[] = {
-    {0x0004, 0x380, 17}, {0x3B84, 0x3D0, 2}, {0x4324, 0x30, 5}, {0x4414, 0, 1}, {0x4468, 0x0C, 7},
-};
-
 struct CachedItem {
     bool found = false;
     uint32_t unlockId = 0;
     std::string name;
 };
 std::unordered_map<uint64_t, CachedItem> g_cache;
+std::mutex g_cacheMutex;  // the overlay and the game's own threads both look parts up
 
 // --- SEH wrappers around the game's lookup functions (pure reads) -----------
 uint32_t CallDecode(const uint32_t* stored) {
@@ -205,7 +197,9 @@ EditorStatus Query() {
 
     uint8_t* editor = nullptr;
     if (!SafeRead(g_editor, editor) || !editor) {
-        g_cache.clear();  // names are re-read next time (the game language may change meanwhile)
+        // Names are re-read next time (the game language may change meanwhile).
+        std::lock_guard<std::mutex> lock(g_cacheMutex);
+        g_cache.clear();
         return status;
     }
     int chara = -1, index = -1;
@@ -216,21 +210,28 @@ EditorStatus Query() {
     status.slotIndex = index;
 
     uint8_t* mgr = game::ManagerPtr();
-    uint8_t* globalSave = game::GlobalSavePtr();
     uint8_t* block = nullptr;
-    void* db = nullptr;
-    if (!mgr || !globalSave || !SafeRead(mgr + game::kMgrEditorBlockOffset, block) || !block ||
-        !SafeRead(g_itemDb, db) || !db)
-        return status;
+    if (!mgr || !SafeRead(mgr + game::kMgrEditorBlockOffset, block) || !block) return status;
 
     // The editor block holds the character's (or the shared group's) 10 slots.
     const int slotInBlock = index % game::kSlotsPerCharacter;
     static uint8_t slot[game::kSlotSize];
     if (!SafeCopy(slot, block + 0x10 + slotInBlock * game::kSlotSize, game::kSlotSize)) return status;
-    status.readOk = true;
+    status.readOk = LockedInSlot(chara, slot, status.locked);
+    return status;
+}
 
+bool LockedInSlot(int chara, const uint8_t* slot, std::vector<LockedPart>& locked) {
+    locked.clear();
+    if (!g_ready) return false;
+    uint8_t* globalSave = game::GlobalSavePtr();
+    void* db = nullptr;
+    if (!globalSave || !SafeRead(g_itemDb, db) || !db) return false;
+
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
     std::unordered_set<uint32_t> seen;
-    for (const EntryRange& range : kEntries) {
+    // Same walk as the game's "list all used items" function.
+    for (const game::ItemRange& range : game::kItemRanges) {
         for (int i = 0; i < range.count; ++i) {
             const auto* stored = reinterpret_cast<const uint32_t*>(slot + range.first + i * range.stride);
             const uint32_t itemId = CallDecode(stored);
@@ -238,9 +239,9 @@ EditorStatus Query() {
             const CachedItem& item = Describe(db, chara, itemId);
             if (!item.found || item.unlockId == 0) continue;
             if (IsUnlocked(globalSave, item.unlockId)) continue;
-            status.locked.push_back({itemId, item.name});
+            locked.push_back({itemId, item.name});
         }
     }
-    return status;
+    return true;
 }
 }  // namespace parts
