@@ -191,6 +191,16 @@ bool Init() {
     return g_ready;
 }
 
+bool EditorOpen() {
+    // The global lives in the game's data section, which is always readable.
+    return g_editor && *g_editor != nullptr;
+}
+
+const uint8_t* UnlockTable() {
+    const uint8_t* globalSave = game::GlobalSavePtr();
+    return globalSave ? globalSave + kUnlockTable : nullptr;
+}
+
 EditorStatus Query() {
     EditorStatus status;
     if (!g_ready) return status;

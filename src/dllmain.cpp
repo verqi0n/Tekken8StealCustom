@@ -9,6 +9,7 @@
 #include "outfit_store.h"
 #include "parts.h"
 #include "render_hook.h"
+#include "unlock.h"
 
 namespace {
 HMODULE g_module = nullptr;
@@ -36,6 +37,7 @@ DWORD WINAPI MainThread(LPVOID) {
     parts::Init();
     if (!render::Install()) LOG("Overlay could not be installed");
     outbound::Install();
+    unlock::Install();
     return 0;
 }
 }  // namespace

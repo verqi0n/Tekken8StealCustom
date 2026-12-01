@@ -35,6 +35,12 @@ struct EditorStatus {
 bool Init();
 EditorStatus Query();
 
+// The customization editor is open. Cheap; safe from any thread.
+bool EditorOpen();
+
+// The player's unlock table in the global save data (nullptr when not available).
+const uint8_t* UnlockTable();
+
 // Lists the locked parts of a customization slot (game::kSlotSize readable bytes) worn by
 // `chara`. Returns false when the game's item data is not available. Safe from any thread.
 bool LockedInSlot(int chara, const uint8_t* slot, std::vector<LockedPart>& locked);

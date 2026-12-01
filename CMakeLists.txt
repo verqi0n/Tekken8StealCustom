@@ -49,7 +49,8 @@ add_library(StealCustom SHARED
     src/parts.cpp
     src/outfit_store.cpp
     src/render_hook.cpp
-    src/ui.cpp)
+    src/ui.cpp
+    src/unlock.cpp)
 set_target_properties(StealCustom PROPERTIES SUFFIX ".asi")
 target_compile_definitions(StealCustom PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(StealCustom PRIVATE /W4 /utf-8)
