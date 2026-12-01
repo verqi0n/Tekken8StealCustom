@@ -1,19 +1,16 @@
 #pragma once
 
-// Keeps outfits with locked parts on this PC.
+// Keeps outfits with locked parts out of matchmaking.
 //
-// A player's costume (a "costume entry", see game.h) leaves the game in two ways:
-//   - as JSON ("costumeType" plus the item lists): the player data sent to the server when a
-//     match is set up, which the opponent's game loads, plus ghost data and the profile avatar.
-//     One game function writes that JSON from an entry; the matchmaking request of the
-//     ranked/quick/lobby sequences has a serializer of its own that writes the same JSON.
-//   - as a raw copy inside the "owner_profile"/"guest_profile" blobs of the message the host of
-//     a session sends when a match starts. The other side applies both blobs to its own match
-//     data, including the one that describes itself.
-// All of them are hooked. When the entry is a custom outfit with parts the player has not unlocked,
-// what leaves is the character's default costume instead. The game's own match data is left
-// alone, so the local game keeps loading and showing the custom outfit; and when a host sends
-// back "you wear the default costume", the custom outfit is put back in the local match data.
+// When a ranked, quick or lobby match is set up, the game sends the server a request with the
+// player's costume (a "costume entry", see game.h) written as JSON: "costumeType" plus the item
+// lists. The serializer of that request is hooked. When the entry is a custom outfit with parts
+// the player has not unlocked, the request carries the character's default costume instead.
+// The game's own match data is left alone.
+//
+// Other ways a costume leaves the game are not covered for now: the shared JSON writer used by
+// session/online practice player data, ghost data and the profile avatar, and the profile blobs
+// a session host sends when a match starts.
 namespace outbound {
 
 struct Replacement {

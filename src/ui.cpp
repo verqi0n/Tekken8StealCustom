@@ -464,8 +464,8 @@ void DrawMatchOutfitSection() {
                                 : "DefaultWhenLocked is 0 in StealCustom.ini: outfits are sent to other players as "
                                   "they are.");
     } else {
-        ImGui::TextUnformatted("In a match, other players get your character's default costume instead of an "
-                               "outfit with locked parts. You keep seeing the outfit.");
+        ImGui::TextUnformatted("In matchmaking, the server gets your character's default costume instead of an "
+                               "outfit with locked parts.");
         const outbound::Replacement last = outbound::Last();
         if (last.valid) {
             const ULONGLONG minutes = (GetTickCount64() - last.tick) / 60000;
@@ -649,7 +649,7 @@ void DrawLockedParts() {
             ImGui::Bullet();
             ImGui::TextColored(kRed, "%s", part.name.c_str());
         }
-        if (outbound::IsActive()) ImGui::TextDisabled("Other players will see the default costume.");
+        if (outbound::IsActive()) ImGui::TextDisabled("Matchmaking will get the default costume.");
         ImGui::PopTextWrapPos();
     }
     if (unlock::IsActive()) ImGui::TextDisabled("Every part can be equipped while customizing.");

@@ -44,10 +44,14 @@ when they are first needed. Arabic text is shown with the letters unjoined.
 
 ## Outfits with locked parts in matches
 
-When the outfit you take into a match has parts you have not unlocked, the mod sends your
-character's default costume instead: that is what the server and the other players get. Your
-own game is not touched, so you keep seeing the outfit. Outfits whose parts are all unlocked are
-sent as they are.
+When the outfit you take into matchmaking (ranked, quick or lobby match) has parts you have not
+unlocked, the request the game sends to the server carries your character's default costume
+instead. Your own match data is not touched. Outfits whose parts are all unlocked are sent as
+they are.
+
+Only that matchmaking request is covered for now. Session and online practice player data,
+ghost data, the profile avatar and the message a session host sends when a match starts go out
+unchanged.
 
 The StealCustom window shows the last outfit that was replaced, and the locked-parts panel tells
 you when the slot you are editing will be seen as the default costume. `StealCustom.log` lists
@@ -91,13 +95,10 @@ An ASI loader (such as Ultimate ASI Loader as `dinput8.dll`) must be installed i
   decodes the item ids of the slot being edited and asks the game's own lookup functions for
   each item's record and whether it is unlocked. Names are read from the game's text tables,
   keyed by a CRC32-based hash of the text key.
-- `src/outbound.cpp` hooks the four game functions through which a costume leaves or comes
-  back: the one that writes a costume as JSON for the server (`costumeType` plus the item
-  lists), the serializer of the matchmaking request, which writes the same JSON on its own, the
-  one that builds the profile blob a session host sends when a match starts, and the one that
-  applies a received profile blob. A custom outfit (`costumeType` 50) with locked parts is
-  replaced by a default costume entry (`costumeType` 0) in what is sent, and put back in the
-  local match data when a host sends that default costume back.
+- `src/outbound.cpp` hooks the serializer of the matchmaking request, which writes the player's
+  costume as JSON (`costumeType` plus the item lists). A custom outfit (`costumeType` 50) with
+  locked parts is replaced by a default costume entry (`costumeType` 0) while the request is
+  written.
 - `src/unlock.cpp` hooks the two game functions that read the unlock bits of the save data
   ("is it unlocked" and "lock state"). While the editor global is set they answer "unlocked"
   for the player's own table; otherwise they return what the game computed.
