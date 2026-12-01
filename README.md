@@ -33,6 +33,18 @@ unlocked, it says so. Set `ShowLockedParts=0` in `StealCustom.ini` to hide it.
 Names in Japanese, Chinese, Korean or Thai use the matching Windows fonts, which are loaded
 when they are first needed. Arabic text is shown with the letters unjoined.
 
+## Outfits with locked parts in matches
+
+When the outfit you take into a match has parts you have not unlocked, the mod sends your
+character's default costume instead: that is what the server and the other players get. Your
+own game is not touched, so you keep seeing the outfit. Outfits whose parts are all unlocked are
+sent as they are.
+
+The StealCustom window shows the last outfit that was replaced, and the locked-parts panel tells
+you when the slot you are editing will be seen as the default costume. `StealCustom.log` lists
+every replacement with the parts that caused it. Set `DefaultWhenLocked=0` in `StealCustom.ini`
+to send every outfit as it is.
+
 ## Files
 
 Everything is stored next to the mod, in `plugins/StealCustom/`:
@@ -40,7 +52,7 @@ Everything is stored next to the mod, in `plugins/StealCustom/`:
 | Path | Content |
 | --- | --- |
 | `outfits/*.t8outfit` | Saved outfits. You can copy, rename, back up and share them. |
-| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic) and `ShowLockedParts` (`1`/`0`). |
+| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic), `ShowLockedParts` (`1`/`0`) and `DefaultWhenLocked` (`1`/`0`). |
 | `StealCustom.log` | Diagnostic log. |
 | `imgui.ini` | Window position and size. |
 
@@ -70,6 +82,13 @@ An ASI loader (such as Ultimate ASI Loader as `dinput8.dll`) must be installed i
   decodes the item ids of the slot being edited and asks the game's own lookup functions for
   each item's record and whether it is unlocked. Names are read from the game's text tables,
   keyed by a CRC32-based hash of the text key.
+- `src/outbound.cpp` hooks the four game functions through which a costume leaves or comes
+  back: the one that writes a costume as JSON for the server (`costumeType` plus the item
+  lists), the serializer of the matchmaking request, which writes the same JSON on its own, the
+  one that builds the profile blob a session host sends when a match starts, and the one that
+  applies a received profile blob. A custom outfit (`costumeType` 50) with locked parts is
+  replaced by a default costume entry (`costumeType` 0) in what is sent, and put back in the
+  local match data when a host sends that default costume back.
 - `src/ui.cpp` contains the window. `src/outfit_store.cpp` reads and writes outfit files.
   `src/memory.cpp` has the SEH-protected reads and the signature scanner.
 

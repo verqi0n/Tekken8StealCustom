@@ -45,6 +45,7 @@ add_library(StealCustom SHARED
     src/config.cpp
     src/game.cpp
     src/memory.cpp
+    src/outbound.cpp
     src/parts.cpp
     src/outfit_store.cpp
     src/render_hook.cpp

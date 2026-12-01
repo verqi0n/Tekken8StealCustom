@@ -16,6 +16,7 @@
 #include "config.h"
 #include "game.h"
 #include "log.h"
+#include "outbound.h"
 #include "outfit_store.h"
 #include "parts.h"
 #include "render_hook.h"
@@ -453,6 +454,31 @@ void DrawSlotSection() {
     if (canBackup) ImGui::SetItemTooltip("Save this slot as an outfit in the list above.");
 }
 
+void DrawMatchOutfitSection() {
+    ImGui::SeparatorText("Outfits with locked parts");
+    ImGui::PushTextWrapPos(0.0f);
+    if (!outbound::IsActive()) {
+        ImGui::TextDisabled(config::Get().defaultWhenLocked
+                                ? "Not available in this game version: outfits are sent to other players as they are."
+                                : "DefaultWhenLocked is 0 in StealCustom.ini: outfits are sent to other players as "
+                                  "they are.");
+    } else {
+        ImGui::TextUnformatted("In a match, other players get your character's default costume instead of an "
+                               "outfit with locked parts. You keep seeing the outfit.");
+        const outbound::Replacement last = outbound::Last();
+        if (last.valid) {
+            const ULONGLONG minutes = (GetTickCount64() - last.tick) / 60000;
+            const std::string when = minutes == 0 ? "just now" : std::to_string(minutes) + " min ago";
+            ImGui::TextColored(kGreen, "Last sent as default: %s outfit with %d locked part%s (%s)",
+                               game::CharacterName(last.chara), last.lockedParts, last.lockedParts == 1 ? "" : "s",
+                               when.c_str());
+        } else {
+            ImGui::TextDisabled("Nothing was replaced in this session yet.");
+        }
+    }
+    ImGui::PopTextWrapPos();
+}
+
 // ---------------------------------------------------------------------------
 // Popups
 // ---------------------------------------------------------------------------
@@ -622,6 +648,7 @@ void DrawLockedParts() {
             ImGui::Bullet();
             ImGui::TextColored(kRed, "%s", part.name.c_str());
         }
+        if (outbound::IsActive()) ImGui::TextDisabled("Other players will see the default costume.");
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
@@ -677,7 +704,7 @@ void Draw() {
     if (!g_visible) return;
 
     const float s = g_scale;
-    ImGui::SetNextWindowSize(ImVec2(560 * s, 640 * s), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(560 * s, 740 * s), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(60 * s, 60 * s), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("StealCustom", &g_visible, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
@@ -693,6 +720,8 @@ void Draw() {
     DrawOutfitList();
     ImGui::Spacing();
     DrawSlotSection();
+    ImGui::Spacing();
+    DrawMatchOutfitSection();
 
     if (!g_status.empty()) {
         ImGui::Spacing();

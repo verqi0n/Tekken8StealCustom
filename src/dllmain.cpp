@@ -5,6 +5,7 @@
 #include "config.h"
 #include "game.h"
 #include "log.h"
+#include "outbound.h"
 #include "outfit_store.h"
 #include "parts.h"
 #include "render_hook.h"
@@ -34,6 +35,7 @@ DWORD WINAPI MainThread(LPVOID) {
     if (!game::Init()) LOG("Game data could not be located");
     parts::Init();
     if (!render::Install()) LOG("Overlay could not be installed");
+    outbound::Install();
     return 0;
 }
 }  // namespace
