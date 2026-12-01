@@ -27,6 +27,7 @@ namespace {
 
 constexpr ULONGLONG kHintDurationMs = 10000;
 constexpr ULONGLONG kMatchRefreshMs = 500;
+constexpr ULONGLONG kNameGlyphsMs = 1000;
 
 const ImVec4 kGreen(0.45f, 0.85f, 0.45f, 1.0f);
 const ImVec4 kRed(0.95f, 0.45f, 0.40f, 1.0f);
@@ -278,7 +279,7 @@ void DrawMatchSection() {
             ImGui::TextColored(kAccent, "P%d", i + 1);
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(game::CharacterName(p.charaId));
+            ImGui::TextUnformatted(game::CharacterName(p.charaId).c_str());
             ImGui::SameLine();
             ImGui::TextDisabled(info.used ? "custom outfit" : "default outfit");
             ImGui::TableNextColumn();
@@ -306,10 +307,11 @@ void DrawOutfitList() {
     for (const auto& o : list) charas.insert(o.charaId);
     if (g_filterChara >= 0 && !charas.count(g_filterChara)) g_filterChara = -1;
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    if (ImGui::BeginCombo("##filter", g_filterChara < 0 ? "All characters" : game::CharacterName(g_filterChara))) {
+    const std::string filterLabel = g_filterChara < 0 ? "All characters" : game::CharacterName(g_filterChara);
+    if (ImGui::BeginCombo("##filter", filterLabel.c_str())) {
         if (ImGui::Selectable("All characters", g_filterChara < 0)) g_filterChara = -1;
         for (int c : charas) {
-            if (ImGui::Selectable(game::CharacterName(c), g_filterChara == c)) g_filterChara = c;
+            if (ImGui::Selectable(game::CharacterName(c).c_str(), g_filterChara == c)) g_filterChara = c;
         }
         ImGui::EndCombo();
     }
@@ -346,7 +348,7 @@ void DrawOutfitList() {
                 g_selected = i;
             }
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(game::CharacterName(o.charaId));
+            ImGui::TextUnformatted(game::CharacterName(o.charaId).c_str());
             ImGui::PopID();
         }
         if (shown == 0) {
@@ -371,16 +373,13 @@ void DrawOutfitList() {
     ImGui::EndDisabled();
 }
 
-// Characters with a known name, sorted alphabetically, for the character picker.
-const std::vector<int>& PickableCharacters() {
-    static std::vector<int> list;
-    if (list.empty()) {
-        for (int c = 0; c < 60; ++c) {
-            if (strncmp(game::CharacterName(c), "Character ", 10) != 0) list.push_back(c);
-        }
-        std::sort(list.begin(), list.end(),
-                  [](int a, int b) { return strcmp(game::CharacterName(a), game::CharacterName(b)) < 0; });
-    }
+// The characters the game lists for selection, sorted by name, for the character picker.
+// Empty until the game has loaded its character data.
+std::vector<game::Character> PickableCharacters() {
+    std::vector<game::Character> list = game::Characters();
+    std::erase_if(list, [](const game::Character& c) { return !c.selectable; });
+    std::sort(list.begin(), list.end(),
+              [](const game::Character& a, const game::Character& b) { return a.name < b.name; });
     return list;
 }
 
@@ -397,7 +396,17 @@ void DrawSlotSection() {
         g_lastSelected = g_selected;
         if (sel) g_slotChara = sel->charaId;
     }
-    if (g_slotChara < 0) g_slotChara = g_matchLoaded ? g_players[0].charaId : PickableCharacters().front();
+    const std::vector<game::Character> pickable = PickableCharacters();
+    if (g_slotChara < 0) {
+        if (g_matchLoaded) {
+            g_slotChara = g_players[0].charaId;
+        } else if (!pickable.empty()) {
+            g_slotChara = pickable.front().id;
+        } else {
+            ImGui::TextDisabled("The game has not loaded its character data yet.");
+            return;
+        }
+    }
     if (g_slotCacheChara != g_slotChara) RefreshSlots(g_slotChara);
 
     const float labelWidth = ImGui::GetFontSize() * 5.5f;
@@ -405,9 +414,9 @@ void DrawSlotSection() {
     ImGui::TextUnformatted("Character");
     ImGui::SameLine(labelWidth);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    if (ImGui::BeginCombo("##chara", game::CharacterName(g_slotChara), ImGuiComboFlags_HeightLarge)) {
-        for (int c : PickableCharacters()) {
-            if (ImGui::Selectable(game::CharacterName(c), g_slotChara == c)) g_slotChara = c;
+    if (ImGui::BeginCombo("##chara", game::CharacterName(g_slotChara).c_str(), ImGuiComboFlags_HeightLarge)) {
+        for (const game::Character& c : pickable) {
+            if (ImGui::Selectable(c.name.c_str(), g_slotChara == c.id)) g_slotChara = c.id;
         }
         ImGui::EndCombo();
     }
@@ -471,7 +480,8 @@ void DrawMatchOutfitSection() {
             const ULONGLONG minutes = (GetTickCount64() - last.tick) / 60000;
             const std::string when = minutes == 0 ? "just now" : std::to_string(minutes) + " min ago";
             ImGui::TextColored(kGreen, "Last sent as default: %s outfit with %d locked part%s (%s)",
-                               game::CharacterName(last.chara), last.lockedParts, last.lockedParts == 1 ? "" : "s",
+                               game::CharacterName(last.chara).c_str(), last.lockedParts,
+                               last.lockedParts == 1 ? "" : "s",
                                when.c_str());
         } else {
             ImGui::TextDisabled("Nothing was replaced in this session yet.");
@@ -572,7 +582,7 @@ void DrawPopups() {
             const bool used = SlotUsed(g_targetSlot);
             ImGui::Text("Replace %s with \"%s\"?", SlotTitle(g_targetSlot).c_str(), sel->name.c_str());
             if (game::IsSharedSlot(g_targetSlot))
-                ImGui::TextDisabled("The shared slot will hold a %s outfit.", game::CharacterName(sel->charaId));
+                ImGui::TextDisabled("The shared slot will hold a %s outfit.", game::CharacterName(sel->charaId).c_str());
             if (used)
                 ImGui::TextDisabled("The current content of the slot is saved as a backup outfit first.");
             else
@@ -692,6 +702,15 @@ void Tick() {
     }
     g_keyWasDown = down;
     RefreshLockedParts();
+
+    // Character names come from the game in its language. Runs before the frame starts, so
+    // their characters are in the font atlas when drawing.
+    static ULONGLONG lastNameGlyphs = 0;
+    const ULONGLONG now = GetTickCount64();
+    if ((g_visible || g_editor.active) && now - lastNameGlyphs >= kNameGlyphsMs) {
+        lastNameGlyphs = now;
+        for (const game::Character& c : game::Characters()) render::RequestGlyphs(c.name);
+    }
 }
 
 bool IsVisible() { return g_visible; }

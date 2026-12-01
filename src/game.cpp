@@ -1,10 +1,12 @@
 #include "game.h"
 
 #include <cstring>
+#include <mutex>
 #include <windows.h>
 
 #include "log.h"
 #include "memory.h"
+#include "text.h"
 
 namespace game {
 namespace {
@@ -21,13 +23,30 @@ constexpr size_t kCharaBlockSize = 0x404D0;
 constexpr size_t kCharaBlockHeader = 0x10;
 constexpr size_t kMgrEditorBlock = 0x2927780;
 
-// Game-instance-like global -> unordered_map<int, Holder*>; Holder+8 = battle setup.
-constexpr size_t kMapListHead = 0x50;
-constexpr size_t kMapSize = 0x58;
-constexpr size_t kMapCurrentKey = 0x88;
+// unordered_map<int, Holder*> as the game stores it: list head, then the element count.
+constexpr size_t kMapSizeField = 0x08;
 constexpr size_t kNodeKey = 0x10;
 constexpr size_t kNodeValue = 0x18;
+
+// Game-instance-like global -> map of holders; Holder+8 = battle setup.
+constexpr size_t kBattleMap = 0x50;
+constexpr size_t kBattleCurrentKey = 0x88;
 constexpr size_t kHolderSetup = 0x08;
+
+// Data registry (global) -> map of the game's data tables by table id; Holder+8 = loader,
+// loader+0x118 = table. The character table is a vector of fixed-size records.
+constexpr size_t kRegistryMap = 0x30;
+constexpr uint32_t kTableCharacters = 2;
+constexpr size_t kHolderLoader = 0x08;
+constexpr size_t kLoaderTable = 0x118;
+constexpr size_t kTableBegin = 0x20;
+constexpr size_t kTableEnd = 0x28;
+constexpr size_t kCharaRecordSize = 0x140;
+constexpr size_t kCharaRecordId = 0x00;          // int32
+constexpr size_t kCharaRecordSelectable = 0x55;  // bool: listed where the game offers characters
+constexpr size_t kCharaRecordNameKey = 0xA0;     // std::string: text key of the display name
+constexpr size_t kMaxCharaRecords = 1024;
+constexpr ULONGLONG kCharaRefreshMs = 1000;
 
 constexpr size_t kSetupCharaId = 0x10;
 constexpr size_t kSetupPlayerInfoStride = 0x84;
@@ -47,10 +66,17 @@ constexpr uint32_t kEmptyItem = 0x5CA40FBD;
 constexpr uintptr_t kFallbackMgrRva = 0x9BDCD50;
 constexpr uintptr_t kFallbackBattleRva = 0x9BDC458;
 constexpr uintptr_t kFallbackGlobalSaveRva = 0x9BDC510;
+constexpr uintptr_t kFallbackRegistryRva = 0x9BD9F18;
 
 uint8_t** g_mgrGlobal = nullptr;     // CustomizeManager*
 uint8_t** g_battleGlobal = nullptr;  // object owning the battle-setup map
 uint8_t** g_globalSave = nullptr;    // global save data (owners of the shared slots)
+uint8_t** g_registry = nullptr;      // registry of the game's data tables
+
+std::mutex g_charaMutex;  // the overlay and the game's own threads both ask for names
+std::vector<Character> g_characters;
+ULONGLONG g_charaReadTick = 0;
+bool g_charaLogged = false;
 
 // ---------------------------------------------------------------------------
 // Structure access
@@ -91,15 +117,12 @@ bool SharedTableEntry(int index, uint8_t*& owner, uint8_t*& valid) {
     return true;
 }
 
-uint8_t* BattleSetup() {
-    uint8_t* owner = nullptr;
-    if (!g_battleGlobal || !SafeRead(g_battleGlobal, owner) || !owner) return nullptr;
-
+// Value stored under `key` in one of the game's int -> pointer maps, or nullptr.
+uint8_t* MapFind(const uint8_t* map, uint32_t key) {
     uint64_t size = 0;
-    uint32_t key = 0;
     uint8_t* head = nullptr;
-    if (!SafeRead(owner + kMapSize, size) || size == 0 || size > 1024) return nullptr;
-    if (!SafeRead(owner + kMapCurrentKey, key) || !SafeRead(owner + kMapListHead, head) || !head) return nullptr;
+    if (!SafeRead(map + kMapSizeField, size) || size == 0 || size > 1024) return nullptr;
+    if (!SafeRead(map, head) || !head) return nullptr;
 
     uint8_t* node = nullptr;
     if (!SafeRead(head, node)) return nullptr;
@@ -107,15 +130,77 @@ uint8_t* BattleSetup() {
         uint32_t nodeKey = 0;
         if (!SafeRead(node + kNodeKey, nodeKey)) return nullptr;
         if (nodeKey == key) {
-            uint8_t* holder = nullptr;
-            uint8_t* setup = nullptr;
-            if (!SafeRead(node + kNodeValue, holder) || !holder) return nullptr;
-            if (!SafeRead(holder + kHolderSetup, setup)) return nullptr;
-            return setup;
+            uint8_t* value = nullptr;
+            return SafeRead(node + kNodeValue, value) ? value : nullptr;
         }
         if (!SafeRead(node, node)) return nullptr;
     }
     return nullptr;
+}
+
+uint8_t* BattleSetup() {
+    uint8_t* owner = nullptr;
+    if (!g_battleGlobal || !SafeRead(g_battleGlobal, owner) || !owner) return nullptr;
+
+    uint32_t key = 0;
+    if (!SafeRead(owner + kBattleCurrentKey, key)) return nullptr;
+    uint8_t* holder = MapFind(owner + kBattleMap, key);
+    uint8_t* setup = nullptr;
+    if (!holder || !SafeRead(holder + kHolderSetup, setup)) return nullptr;
+    return setup;
+}
+
+// Reads the game's character table: every character with its name in the game's language.
+bool ReadCharacters(std::vector<Character>& out) {
+    out.clear();
+    uint8_t* registry = nullptr;
+    if (!g_registry || !SafeRead(g_registry, registry) || !registry) return false;
+    uint8_t* holder = MapFind(registry + kRegistryMap, kTableCharacters);
+    uint8_t *loader = nullptr, *table = nullptr, *begin = nullptr, *end = nullptr;
+    if (!holder || !SafeRead(holder + kHolderLoader, loader) || !loader) return false;
+    if (!SafeRead(loader + kLoaderTable, table) || !table) return false;
+    if (!SafeRead(table + kTableBegin, begin) || !SafeRead(table + kTableEnd, end) || !begin || end <= begin)
+        return false;
+    const size_t bytes = static_cast<size_t>(end - begin);
+    if (bytes % kCharaRecordSize != 0 || bytes / kCharaRecordSize > kMaxCharaRecords) return false;
+
+    for (const uint8_t* record = begin; record < end; record += kCharaRecordSize) {
+        Character c;
+        uint8_t selectable = 0;
+        std::string key;
+        if (!SafeRead(record + kCharaRecordId, c.id) || !SafeRead(record + kCharaRecordSelectable, selectable))
+            return false;
+        if (c.id < 0 || c.id >= kMaxCharacters) continue;
+        // Records without a name (or read before the texts are loaded) are left out, so a
+        // later read picks them up.
+        if (!mem::SafeReadStdString(record + kCharaRecordNameKey, key) || !text::Lookup(key, c.name)) continue;
+        c.selectable = selectable != 0 && c.id < kSharedFirstBlock;
+        out.push_back(std::move(c));
+    }
+    return !out.empty();
+}
+
+// The cached character list, re-read from the game from time to time (the table is loaded
+// some time after start-up, and the names change with the game language).
+// Call with g_charaMutex held.
+const std::vector<Character>& CachedCharacters() {
+    const ULONGLONG now = GetTickCount64();
+    if (g_charaReadTick != 0 && now - g_charaReadTick < kCharaRefreshMs) return g_characters;
+    g_charaReadTick = now;
+
+    std::vector<Character> fresh;
+    if (!ReadCharacters(fresh)) return g_characters;  // keep what was read before
+    g_characters = std::move(fresh);
+    if (!g_charaLogged) {
+        g_charaLogged = true;
+        std::string line;
+        for (const Character& c : g_characters) {
+            line += (line.empty() ? "" : ", ") + std::to_string(c.id) + " " + c.name;
+            if (!c.selectable) line += " (not selectable)";
+        }
+        LOG("Characters read from the game (%d): %s", static_cast<int>(g_characters.size()), line.c_str());
+    }
+    return g_characters;
 }
 
 int CountCustomParts(const uint8_t* slot) {
@@ -194,14 +279,27 @@ bool Init() {
         g_globalSave = reinterpret_cast<uint8_t**>(base + kFallbackGlobalSaveRva);
     }
 
-    LOG("Globals: manager exe+0x%llX, battle exe+0x%llX, global save exe+0x%llX",
+    // Name-key getter of the character table: mov rcx,[g_registry]; mov ebx,edx; mov edx,2;
+    // call GetTable; test rax,rax; jz; mov edx,ebx; mov rcx,rax; call FindRecord; test rax,rax;
+    // jz; add rax,0A0h
+    if (uint8_t* m = FindPattern(
+            "48 8B 0D ?? ?? ?? ?? 8B DA BA 02 00 00 00 E8 ?? ?? ?? ?? 48 85 C0 74 ?? 8B D3 48 8B C8 E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 05 A0 00 00 00")) {
+        g_registry = reinterpret_cast<uint8_t**>(Rip(m, 3, 7));
+    } else {
+        LOG("Data registry signature not found, using fallback RVA");
+        g_registry = reinterpret_cast<uint8_t**>(base + kFallbackRegistryRva);
+    }
+    text::Init();
+
+    LOG("Globals: manager exe+0x%llX, battle exe+0x%llX, global save exe+0x%llX, data registry exe+0x%llX",
         static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_mgrGlobal) - base),
         static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_battleGlobal) - base),
-        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_globalSave) - base));
+        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_globalSave) - base),
+        static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(g_registry) - base));
     return IsReady();
 }
 
-bool IsReady() { return g_mgrGlobal && g_battleGlobal && g_globalSave; }
+bool IsReady() { return g_mgrGlobal && g_battleGlobal && g_globalSave && g_registry; }
 
 uint8_t* ManagerPtr() { return Manager(); }
 
@@ -383,51 +481,16 @@ bool WriteSlot(int chara, int index, int outfitChara, const SlotData& data, bool
     return true;
 }
 
-const char* CharacterName(int chara) {
-    switch (chara) {
-        case 0: return "Paul";
-        case 1: return "Law";
-        case 2: return "King";
-        case 3: return "Yoshimitsu";
-        case 4: return "Hwoarang";
-        case 5: return "Xiaoyu";
-        case 6: return "Jin";
-        case 7: return "Bryan";
-        case 8: return "Kazuya";
-        case 9: return "Steve";
-        case 10: return "Jack-8";
-        case 11: return "Asuka";
-        case 12: return "Devil Jin";
-        case 13: return "Feng";
-        case 14: return "Lili";
-        case 15: return "Dragunov";
-        case 16: return "Leo";
-        case 17: return "Lars";
-        case 18: return "Alisa";
-        case 19: return "Claudio";
-        case 20: return "Shaheen";
-        case 21: return "Nina";
-        case 22: return "Lee";
-        case 23: return "Kuma";
-        case 24: return "Panda";
-        case 28: return "Zafina";
-        case 29: return "Leroy";
-        case 32: return "Jun";
-        case 33: return "Reina";
-        case 34: return "Azucena";
-        case 35: return "Victor";
-        case 36: return "Raven";
-        case 38: return "Eddy";
-        case 39: return "Lidia";
-        case 40: return "Heihachi";
-        case 41: return "Clive";
-        case 42: return "Anna";
-        case 43: return "Fahkumram";
-        case 44: return "Armor King";
-        default: break;
+std::vector<Character> Characters() {
+    std::lock_guard<std::mutex> lock(g_charaMutex);
+    return CachedCharacters();
+}
+
+std::string CharacterName(int chara) {
+    std::lock_guard<std::mutex> lock(g_charaMutex);
+    for (const Character& c : CachedCharacters()) {
+        if (c.id == chara) return c.name;
     }
-    static thread_local char buf[32];
-    snprintf(buf, sizeof(buf), "Character %d", chara);
-    return buf;
+    return "Character " + std::to_string(chara);
 }
 }  // namespace game
