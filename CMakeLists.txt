@@ -49,6 +49,7 @@ add_library(StealCustom SHARED
     src/parts.cpp
     src/outfit_store.cpp
     src/render_hook.cpp
+    src/text.cpp
     src/ui.cpp
     src/unlock.cpp)
 set_target_properties(StealCustom PROPERTIES SUFFIX ".asi")

@@ -8,6 +8,7 @@
 #include "game.h"
 #include "log.h"
 #include "memory.h"
+#include "text.h"
 
 namespace parts {
 namespace {
@@ -21,7 +22,6 @@ DecodeFn g_decode = nullptr;
 FindItemFn g_findItem = nullptr;
 uint8_t** g_itemDb = nullptr;
 uint8_t** g_editor = nullptr;
-uint8_t** g_textManager = nullptr;
 bool g_ready = false;
 
 // Editor object
@@ -37,15 +37,6 @@ constexpr size_t kRecordUnlockId = 0x94;      // uint32
 constexpr size_t kUnlockTable = 0x1B68;
 constexpr size_t kUnlockBits = 0x10;
 constexpr uint32_t kUnlockBytes = 0x5B8D8;
-
-// Text tables
-constexpr size_t kTableMask = 0x38;
-constexpr size_t kTableListHead = 0x10;
-constexpr size_t kTableBuckets = 0x20;
-constexpr size_t kNodePrev = 0x08;
-constexpr size_t kNodeHash = 0x10;
-constexpr size_t kNodeEntry = 0x18;
-constexpr size_t kEntryValue = 0x10;
 
 struct CachedItem {
     bool found = false;
@@ -72,68 +63,6 @@ const uint8_t* CallFindItem(void* db, int chara, uint32_t item) {
     }
 }
 
-// --- Text tables ------------------------------------------------------------
-uint32_t g_crcTable[256];
-
-void InitCrc() {
-    for (uint32_t i = 0; i < 256; ++i) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
-        g_crcTable[i] = c;
-    }
-}
-
-// Key hash used by the game's text tables: CRC32 of the lower-cased key with a custom seed,
-// and the length folded into the upper half.
-uint64_t TextHash(const std::string& key) {
-    uint32_t crc = 0x9B96346Cu;
-    for (char ch : key) {
-        int c = static_cast<signed char>(ch);
-        if (c >= 'A' && c <= 'Z') c += 0x20;
-        crc = (crc >> 8) ^ g_crcTable[(static_cast<uint32_t>(c) ^ crc) & 0xFF];
-    }
-    const uint64_t hi = g_crcTable[key.size() & 0xFF] ^ 0xCBF43926u;
-    return (hi << 32) | static_cast<uint32_t>(~crc);
-}
-
-bool LookupText(const std::string& key, std::string& out) {
-    if (key.empty() || !g_textManager) return false;
-    const uint64_t hash = TextHash(key);
-    uint8_t *m = nullptr, *a = nullptr, *b = nullptr, *tables = nullptr;
-    if (!SafeRead(g_textManager, m) || !SafeRead(m, a) || !SafeRead(a, b) || !SafeRead(b, tables)) return false;
-    uint8_t *begin = nullptr, *end = nullptr;
-    if (!SafeRead(tables, begin) || !SafeRead(tables + 8, end)) return false;
-    if (end < begin || end - begin > 0x10000 * 16) return false;
-
-    // Tables are searched from the last one, like the game does.
-    for (uint8_t* it = end; it > begin; it -= 16) {
-        uint8_t *holder = nullptr, *table = nullptr;
-        if (!SafeRead(it - 8, holder) || !SafeRead(holder, table) || !table) continue;
-        uint64_t mask = 0;
-        uint8_t *head = nullptr, *buckets = nullptr;
-        if (!SafeRead(table + kTableMask, mask) || !SafeRead(table + kTableListHead, head) ||
-            !SafeRead(table + kTableBuckets, buckets))
-            continue;
-        uint8_t* bucket = buckets + (hash & mask) * 16;
-        uint8_t *first = nullptr, *node = nullptr;
-        if (!SafeRead(bucket, first) || !SafeRead(bucket + 8, node) || node == head) continue;
-        for (int guard = 0; node && guard < 4096; ++guard) {
-            uint64_t nodeHash = 0;
-            if (!SafeRead(node + kNodeHash, nodeHash)) break;
-            if (nodeHash == hash) {
-                uint8_t* entry = nullptr;
-                const char* value = nullptr;
-                if (SafeRead(node + kNodeEntry, entry) && entry && SafeRead(entry + kEntryValue, value) && value &&
-                    mem::SafeReadCString(value, out) && !out.empty())
-                    return true;
-                break;
-            }
-            if (node == first || !SafeRead(node + kNodePrev, node)) break;
-        }
-    }
-    return false;
-}
-
 // --- Items ------------------------------------------------------------------
 const CachedItem& Describe(void* db, int chara, uint32_t itemId) {
     const uint64_t key = (static_cast<uint64_t>(chara) << 32) | itemId;
@@ -144,7 +73,7 @@ const CachedItem& Describe(void* db, int chara, uint32_t itemId) {
     if (const uint8_t* record = CallFindItem(db, chara, itemId)) {
         item.found = SafeRead(record + kRecordUnlockId, item.unlockId);
         std::string textKey;
-        if (!mem::SafeReadStdString(record + kRecordTextKey, textKey) || !LookupText(textKey, item.name)) {
+        if (!mem::SafeReadStdString(record + kRecordTextKey, textKey) || !text::Lookup(textKey, item.name)) {
             mem::SafeReadStdString(record + kRecordInternalName, item.name);
         }
         if (item.name.empty()) item.name = "Item " + std::to_string(itemId);
@@ -162,7 +91,6 @@ bool IsUnlocked(uint8_t* globalSave, uint32_t unlockId) {
 }  // namespace
 
 bool Init() {
-    InitCrc();
     // In the manager's "list used items" loop: mov rcx,rsi; call Decode; mov ebp,eax; test eax,eax;
     // jz; mov rdi,[itemDb]; test rdi,rdi; jz; lea eax,[r15+3Ch]; cmp r15d,3
     if (uint8_t* m = mem::FindPattern(
@@ -178,16 +106,12 @@ bool Init() {
     if (uint8_t* m = mem::FindPattern("48 8B 86 90 6E 00 00 48 89 86 98 6E 00 00 48 89 35 ?? ?? ?? ?? 48 8B C6")) {
         g_editor = reinterpret_cast<uint8_t**>(mem::Rip(m, 17, 21));
     }
-    // Text manager getter: mov rax,[g_textManager]; ret (followed by padding and the next function)
-    if (uint8_t* m = mem::FindPattern(
-            "48 8B 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B 09 48 8B DA E8")) {
-        g_textManager = reinterpret_cast<uint8_t**>(mem::Rip(m, 3, 7));
-    }
+    const bool texts = text::Init();
 
-    g_ready = g_decode && g_findItem && g_itemDb && g_editor && g_textManager;
+    g_ready = g_decode && g_findItem && g_itemDb && g_editor && texts;
     LOG("Locked-parts support %s (decode %d, find %d, itemDb %d, editor %d, text %d)",
         g_ready ? "ready" : "unavailable", g_decode != nullptr, g_findItem != nullptr,
-        g_itemDb != nullptr, g_editor != nullptr, g_textManager != nullptr);
+        g_itemDb != nullptr, g_editor != nullptr, texts);
     return g_ready;
 }
 
