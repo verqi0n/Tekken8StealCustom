@@ -23,7 +23,7 @@ struct Replacement {
 // Installs the hooks. Must run after render::Install (which initializes MinHook).
 bool Install();
 
-// The hooks are installed and the option is enabled.
+// The hook is installed.
 bool IsActive();
 
 // The last outfit that was sent as the default costume.

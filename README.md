@@ -55,8 +55,7 @@ unchanged.
 
 The StealCustom window shows the last outfit that was replaced, and the locked-parts panel tells
 you when the slot you are editing will be seen as the default costume. `StealCustom.log` lists
-every replacement with the parts that caused it. Set `DefaultWhenLocked=0` in `StealCustom.ini`
-to send every outfit as it is.
+every replacement with the parts that caused it.
 
 ## Files
 
@@ -65,7 +64,7 @@ Everything is stored next to the mod, in `plugins/StealCustom/`:
 | Path | Content |
 | --- | --- |
 | `outfits/*.t8outfit` | Saved outfits. You can copy, rename, back up and share them. |
-| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic), `ShowLockedParts`, `UnlockInEditor` and `DefaultWhenLocked` (`1`/`0` each). |
+| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic), `ShowLockedParts` and `UnlockInEditor` (`1`/`0` each). |
 | `StealCustom.log` | Diagnostic log. |
 | `imgui.ini` | Window position and size. |
 

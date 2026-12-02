@@ -468,10 +468,7 @@ void DrawMatchOutfitSection() {
     ImGui::SeparatorText("Outfits with locked parts");
     ImGui::PushTextWrapPos(0.0f);
     if (!outbound::IsActive()) {
-        ImGui::TextDisabled(config::Get().defaultWhenLocked
-                                ? "Not available in this game version: outfits are sent to other players as they are."
-                                : "DefaultWhenLocked is 0 in StealCustom.ini: outfits are sent to other players as "
-                                  "they are.");
+        ImGui::TextDisabled("Not available in this game version: outfits are sent to other players as they are.");
     } else {
         ImGui::TextUnformatted("In matchmaking, the server gets your character's default costume instead of an "
                                "outfit with locked parts.");

@@ -8,7 +8,6 @@
 
 #include <MinHook.h>
 
-#include "config.h"
 #include "game.h"
 #include "log.h"
 #include "memory.h"
@@ -110,11 +109,9 @@ bool ReplacementFor(const uint8_t* address, const char* route, Entry& out) {
     return true;
 }
 
-bool Enabled() { return g_installed && config::Get().defaultWhenLocked; }
-
 void* __fastcall HkRequestToJson(uint8_t* request, void* json) {
     uint8_t* entry = nullptr;
-    if (!Enabled() || !request || !mem::SafeRead(request + kRequestEntry, entry) || !entry)
+    if (!request || !mem::SafeRead(request + kRequestEntry, entry) || !entry)
         return oRequestToJson(request, json);
 
     Entry replacement;
@@ -170,13 +167,11 @@ bool Install() {
                               "48 89 54 24 20 33",
                               &HkRequestToJson, reinterpret_cast<void**>(&oRequestToJson));
     g_installed = request;
-    LOG("Default costume for outfits with locked parts: %s",
-        !g_installed ? "unavailable in this game version"
-                     : config::Get().defaultWhenLocked ? "on" : "off (DefaultWhenLocked=0)");
+    LOG("Default costume for outfits with locked parts: %s", g_installed ? "on" : "unavailable in this game version");
     return g_installed;
 }
 
-bool IsActive() { return Enabled(); }
+bool IsActive() { return g_installed; }
 
 Replacement Last() {
     std::lock_guard<std::mutex> lock(g_mutex);

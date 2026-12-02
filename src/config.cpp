@@ -19,10 +19,7 @@ const wchar_t* kDefaultIni =
     L"ShowLockedParts=1\r\n"
     L"; 1 = while customizing a character, every part is shown and can be equipped. Outside the\r\n"
     L";     editor the parts you do not own are locked as usual\r\n"
-    L"UnlockInEditor=1\r\n"
-    L"; 1 = an outfit with locked parts reaches other players and the server as the character's\r\n"
-    L";     default costume, while you keep seeing the custom outfit\r\n"
-    L"DefaultWhenLocked=1\r\n";
+    L"UnlockInEditor=1\r\n";
 }  // namespace
 
 const std::filesystem::path& DataDir() { return g_dataDir; }
@@ -53,6 +50,5 @@ void Init(const std::filesystem::path& dataDir) {
 
     g_config.showLockedParts = GetPrivateProfileIntW(L"StealCustom", L"ShowLockedParts", 1, ini.c_str()) != 0;
     g_config.unlockInEditor = GetPrivateProfileIntW(L"StealCustom", L"UnlockInEditor", 1, ini.c_str()) != 0;
-    g_config.defaultWhenLocked = GetPrivateProfileIntW(L"StealCustom", L"DefaultWhenLocked", 1, ini.c_str()) != 0;
 }
 }  // namespace config
