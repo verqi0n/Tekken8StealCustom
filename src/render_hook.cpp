@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@
 
 #include "config.h"
 #include "log.h"
+#include "memory.h"
 #include "ui.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -57,6 +59,90 @@ WNDPROC oWndProc = nullptr;
 bool g_imguiReady = false;
 bool g_failed = false;
 std::string g_iniPath;
+
+// ---------------------------------------------------------------------------
+// Command queue
+// ---------------------------------------------------------------------------
+// The overlay must be drawn through the queue the swap chain was created with; drawing to a
+// back buffer through any other queue removes the device. DXGI has no call that returns that
+// queue, so ExecuteCommandLists records every direct queue it sees and Present picks the one
+// whose address is stored inside the swap chain object. The first queue seen is not good
+// enough: other overlays run direct queues of their own on the game's device (an ImGui
+// backend that uploads its textures through a private queue, for example).
+struct QueueCandidate {
+    ID3D12CommandQueue* queue = nullptr;  // compared by address only, it may be gone already
+    UINT64 calls = 0;
+};
+
+constexpr size_t kMaxQueueCandidates = 8;
+constexpr size_t kSwapChainScanBytes = 0x400;
+// Presented frames to wait for a verified queue before settling for the busiest one.
+constexpr int kUnverifiedQueueFrames = 120;
+
+std::mutex g_candidatesMutex;
+QueueCandidate g_candidates[kMaxQueueCandidates];
+size_t g_candidateCount = 0;
+bool g_queueVerified = false;
+int g_unverifiedFrames = 0;
+
+void RecordQueue(ID3D12CommandQueue* queue) {
+    std::lock_guard lock(g_candidatesMutex);
+    for (size_t i = 0; i < g_candidateCount; ++i) {
+        if (g_candidates[i].queue == queue) {
+            ++g_candidates[i].calls;
+            return;
+        }
+    }
+    if (g_candidateCount == kMaxQueueCandidates) return;
+    if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    g_candidates[g_candidateCount++] = {queue, 1};
+}
+
+// True when the swap chain object stores the address of `queue`.
+bool SwapChainHolds(IDXGISwapChain3* sc, const ID3D12CommandQueue* queue) {
+    const auto* words = reinterpret_cast<const uintptr_t*>(sc);
+    for (size_t i = 0; i < kSwapChainScanBytes / sizeof(uintptr_t); ++i) {
+        uintptr_t word = 0;
+        if (!mem::SafeRead(&words[i], word)) return false;
+        if (word == reinterpret_cast<uintptr_t>(queue)) return true;
+    }
+    return false;
+}
+
+// Picks the queue of `sc` among the recorded ones. False while it is not known yet.
+bool ResolveQueue(IDXGISwapChain3* sc) {
+    if (g_queue.load()) return true;
+
+    QueueCandidate candidates[kMaxQueueCandidates];
+    size_t count = 0;
+    {
+        std::lock_guard lock(g_candidatesMutex);
+        count = g_candidateCount;
+        for (size_t i = 0; i < count; ++i) candidates[i] = g_candidates[i];
+    }
+    if (count == 0) return false;
+
+    for (size_t i = 0; i < count; ++i) {
+        if (!SwapChainHolds(sc, candidates[i].queue)) continue;
+        g_queueVerified = true;
+        g_queue.store(candidates[i].queue);
+        LOG("Found the swap chain's command queue (%u direct queue%s seen)", static_cast<unsigned>(count),
+            count == 1 ? "" : "s");
+        return true;
+    }
+
+    // The swap chain layout is not the expected one. The game submits to its queue all the
+    // time, a queue owned by another overlay only now and then.
+    if (++g_unverifiedFrames < kUnverifiedQueueFrames) return false;
+    const QueueCandidate* busiest = &candidates[0];
+    for (size_t i = 1; i < count; ++i) {
+        if (candidates[i].calls > busiest->calls) busiest = &candidates[i];
+    }
+    g_queue.store(busiest->queue);
+    LOG("The swap chain's command queue could not be verified; using the busiest of %u direct queue%s",
+        static_cast<unsigned>(count), count == 1 ? "" : "s");
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 // Back buffer management
@@ -293,7 +379,7 @@ bool InitImGui(IDXGISwapChain3* sc) {
 // Per-frame rendering
 // ---------------------------------------------------------------------------
 void RenderOverlay(IDXGISwapChain3* sc) {
-    if (g_failed || !g_queue.load()) return;
+    if (g_failed || !ResolveQueue(sc)) return;
     if (!g_imguiReady) {
         if (!InitImGui(sc)) {
             LOG("ImGui initialization failed; the overlay is disabled");
@@ -304,6 +390,11 @@ void RenderOverlay(IDXGISwapChain3* sc) {
 
     // The game recreated its swap chain (e.g. display mode change).
     if (sc != g_swapChain) {
+        if (g_queueVerified && !SwapChainHolds(sc, g_queue.load())) {
+            LOG("The new swap chain uses another command queue; the overlay is disabled");
+            g_failed = true;
+            return;
+        }
         ReleaseFrames();
         if (!CreateFrames(sc) || !AcquireBackBuffers(sc)) {
             g_failed = true;
@@ -402,13 +493,7 @@ HRESULT STDMETHODCALLTYPE HkResizeBuffers(IDXGISwapChain3* sc, UINT count, UINT 
 }
 
 void STDMETHODCALLTYPE HkExecuteCommandLists(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
-    if (!g_queue.load()) {
-        const D3D12_COMMAND_QUEUE_DESC desc = queue->GetDesc();
-        if (desc.Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            g_queue.store(queue);
-            LOG("Captured the game's direct command queue");
-        }
-    }
+    if (!g_queue.load()) RecordQueue(queue);
     oExecuteCommandLists(queue, count, lists);
 }
 

@@ -96,7 +96,9 @@ gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
   that slot structure. Shared slots live in manager blocks 60-63; the character that owns each
   one is stored in the global save data, which is updated when a shared slot is overwritten.
 - `src/render_hook.cpp` hooks `IDXGISwapChain::Present`/`Present1`/`ResizeBuffers` and
-  `ID3D12CommandQueue::ExecuteCommandLists` with MinHook to draw the overlay.
+  `ID3D12CommandQueue::ExecuteCommandLists` with MinHook to draw the overlay. It draws through
+  the command queue whose address is stored inside the game's swap chain, so direct queues that
+  belong to other overlay mods are never used.
 - `src/parts.cpp` finds the customization editor (a global that exists only while editing),
   decodes the item ids of the slot being edited and asks the game's own lookup functions for
   each item's record and whether it is unlocked. Names are read from the game's text tables,
