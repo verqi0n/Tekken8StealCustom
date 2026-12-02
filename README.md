@@ -80,6 +80,14 @@ build.bat install    :: builds and copies it into the game's plugins folder (clo
 An ASI loader (such as Ultimate ASI Loader as `dinput8.dll`) must be installed in
 `TEKKEN 8\Polaris\Binaries\Win64`.
 
+Every push to `main` is also built by GitHub Actions (`.github/workflows/build.yml`). The run
+uploads `StealCustom.asi` as an artifact and signs a build provenance attestation for it. To
+check that a downloaded file was built from this repository:
+
+```bat
+gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
+```
+
 ## How it works
 
 - `src/game.cpp` finds two globals with byte signatures: the customization manager, which holds

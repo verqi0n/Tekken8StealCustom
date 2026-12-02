@@ -1,0 +1,44 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build StealCustom.asi
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      # The three below are what actions/attest needs to sign and store the attestation.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v7
+
+      # Same script as a local build: finds Visual Studio, then CMake + Ninja in Release.
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      # Pull requests only build: a fork has no token to sign with.
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest@v4
+        with:
+          subject-path: build/StealCustom.asi
+
+      # Uploaded as it is, not zipped, so the downloaded file is the one that was attested.
+      - name: Upload StealCustom.asi
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/StealCustom.asi
+          archive: false
+          if-no-files-found: error
