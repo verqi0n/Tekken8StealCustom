@@ -98,7 +98,8 @@ gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
 - `src/render_hook.cpp` hooks `IDXGISwapChain::Present`/`Present1`/`ResizeBuffers` and
   `ID3D12CommandQueue::ExecuteCommandLists` with MinHook to draw the overlay. It draws through
   the command queue whose address is stored inside the game's swap chain, so direct queues that
-  belong to other overlay mods are never used.
+  belong to other overlay mods are never used. Mouse and keyboard input is read with a detour of
+  the game's window class procedure, which keeps working when other mods subclass the window.
 - `src/parts.cpp` finds the customization editor (a global that exists only while editing),
   decodes the item ids of the slot being edited and asks the game's own lookup functions for
   each item's record and whether it is unlocked. Names are read from the game's text tables,

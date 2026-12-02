@@ -56,6 +56,7 @@ std::vector<FrameContext> g_frames;
 DXGI_FORMAT g_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 HWND g_hwnd = nullptr;
 WNDPROC oWndProc = nullptr;
+bool g_subclassed = false;
 bool g_imguiReady = false;
 bool g_failed = false;
 std::string g_iniPath;
@@ -217,13 +218,29 @@ bool IsInputMessage(UINT msg) {
 }
 
 LRESULT CALLBACK HkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (g_imguiReady && ui::IsVisible()) {
+    if (hwnd == g_hwnd && g_imguiReady && ui::IsVisible()) {
         ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
         if (msg == WM_INPUT) return DefWindowProcW(hwnd, msg, wParam, lParam);
         if (IsInputMessage(msg)) return 0;
         if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) return TRUE;
     }
     return CallWindowProcW(oWndProc, hwnd, msg, wParam, lParam);
+}
+
+// Detours the procedure of the game's window class. Subclassing the window does not survive
+// next to other overlays: they subclass it too, and whenever they reinitialize they put back
+// the procedure they found, which drops every subclass installed after theirs. The class
+// procedure is game code that all of those chains end in.
+void HookWindowProc(HWND hwnd) {
+    void* classProc = reinterpret_cast<void*>(GetClassLongPtrW(hwnd, GCLP_WNDPROC));
+    if (classProc && MH_CreateHook(classProc, &HkWndProc, reinterpret_cast<void**>(&oWndProc)) == MH_OK &&
+        MH_EnableHook(classProc) == MH_OK) {
+        return;
+    }
+    LOG("The window class procedure could not be hooked; subclassing the window instead");
+    g_subclassed = true;
+    oWndProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&HkWndProc)));
 }
 
 // ---------------------------------------------------------------------------
@@ -365,8 +382,7 @@ bool InitImGui(IDXGISwapChain3* sc) {
     info.LegacySingleSrvGpuDescriptor = g_srvHeap->GetGPUDescriptorHandleForHeapStart();
     if (!ImGui_ImplDX12_Init(&info)) return false;
 
-    oWndProc = reinterpret_cast<WNDPROC>(
-        SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&HkWndProc)));
+    HookWindowProc(g_hwnd);
 
     g_swapChain = sc;
     g_imguiReady = true;
@@ -595,6 +611,8 @@ void RequestGlyphs(const std::string& utf8) {
 
 void Uninstall() {
     MH_DisableHook(MH_ALL_HOOKS);
-    if (oWndProc && g_hwnd) SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(oWndProc));
+    if (g_subclassed && oWndProc && g_hwnd) {
+        SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(oWndProc));
+    }
 }
 }  // namespace render
