@@ -14,12 +14,7 @@ const wchar_t* kDefaultIni =
     L"; Virtual-key code that shows/hides the window (0x2D = Insert, 0x70 = F1, 0x71 = F2...)\r\n"
     L"ToggleKey=0x2D\r\n"
     L"; Window scale. 0 = automatic (based on the game resolution)\r\n"
-    L"UiScale=0\r\n"
-    L"; 1 = while customizing a character, list the parts that are still locked\r\n"
-    L"ShowLockedParts=1\r\n"
-    L"; 1 = while customizing a character, every part is shown and can be equipped. Outside the\r\n"
-    L";     editor the parts you do not own are locked as usual\r\n"
-    L"UnlockInEditor=1\r\n";
+    L"UiScale=0\r\n";
 }  // namespace
 
 const std::filesystem::path& DataDir() { return g_dataDir; }
@@ -47,8 +42,5 @@ void Init(const std::filesystem::path& dataDir) {
     GetPrivateProfileStringW(L"StealCustom", L"UiScale", L"0", buf, 64, ini.c_str());
     const float scale = static_cast<float>(_wtof(buf));
     if (scale >= 0.5f && scale <= 4.0f) g_config.uiScale = scale;
-
-    g_config.showLockedParts = GetPrivateProfileIntW(L"StealCustom", L"ShowLockedParts", 1, ini.c_str()) != 0;
-    g_config.unlockInEditor = GetPrivateProfileIntW(L"StealCustom", L"UnlockInEditor", 1, ini.c_str()) != 0;
 }
 }  // namespace config

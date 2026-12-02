@@ -617,10 +617,6 @@ void DrawHint() {
 // Locked parts panel (top-right, while customizing a character)
 // ---------------------------------------------------------------------------
 void RefreshLockedParts() {
-    if (!config::Get().showLockedParts) {
-        g_editor = {};
-        return;
-    }
     const ULONGLONG now = GetTickCount64();
     if (now - g_lastPartsQuery < kPartsRefreshMs) return;
     g_lastPartsQuery = now;

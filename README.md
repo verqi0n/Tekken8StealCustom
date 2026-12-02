@@ -30,14 +30,13 @@ While you customize a character, every customization part is shown and can be eq
 including the ones you have not unlocked or bought. Nothing is unlocked for real: the save data
 is not changed, and as soon as you leave the editor the parts you do not own are locked again.
 An outfit saved with such parts keeps them; see the two sections below for how the mod tells
-you about them and what other players see. Set `UnlockInEditor=0` in `StealCustom.ini` to turn
-this off.
+you about them and what other players see.
 
 ## Locked parts
 
 While you customize a character, a panel in the top-right corner lists the parts of the slot
 being edited that you do not own, named in the game's language. When you own every part, it
-says so. Set `ShowLockedParts=0` in `StealCustom.ini` to hide it.
+says so.
 
 Names in Japanese, Chinese, Korean or Thai use the matching Windows fonts, which are loaded
 when they are first needed. Arabic text is shown with the letters unjoined.
@@ -64,7 +63,7 @@ Everything is stored next to the mod, in `plugins/StealCustom/`:
 | Path | Content |
 | --- | --- |
 | `outfits/*.t8outfit` | Saved outfits. You can copy, rename, back up and share them. |
-| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic), `ShowLockedParts` and `UnlockInEditor` (`1`/`0` each). |
+| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert) and `UiScale` (`0` = automatic). |
 | `StealCustom.log` | Diagnostic log. |
 | `imgui.ini` | Window position and size. |
 

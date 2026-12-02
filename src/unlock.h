@@ -15,6 +15,6 @@ namespace unlock {
 // Installs the hooks. Must run after render::Install (which initializes MinHook).
 bool Install();
 
-// The hooks are installed and the option is enabled.
+// The hooks are installed.
 bool IsActive();
 }  // namespace unlock

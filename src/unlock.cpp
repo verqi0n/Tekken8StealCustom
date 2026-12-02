@@ -4,7 +4,6 @@
 
 #include <MinHook.h>
 
-#include "config.h"
 #include "log.h"
 #include "memory.h"
 #include "parts.h"
@@ -26,7 +25,7 @@ bool g_wasOverriding = false;  // only for the log
 
 // The answer is changed only for the player's own unlock table, and only inside the editor.
 bool Overriding(const uint8_t* table) {
-    if (!g_installed || !config::Get().unlockInEditor || !parts::EditorOpen()) {
+    if (!g_installed || !parts::EditorOpen()) {
         g_wasOverriding = false;
         return false;
     }
@@ -84,11 +83,9 @@ bool Install() {
                                 &HkLockState, reinterpret_cast<void**>(&oLockState));
 
     g_installed = isUnlocked && lockState;
-    LOG("Every part available while customizing: %s",
-        !g_installed ? "unavailable in this game version"
-                     : config::Get().unlockInEditor ? "on" : "off (UnlockInEditor=0)");
+    LOG("Every part available while customizing: %s", g_installed ? "on" : "unavailable in this game version");
     return g_installed;
 }
 
-bool IsActive() { return g_installed && config::Get().unlockInEditor; }
+bool IsActive() { return g_installed; }
 }  // namespace unlock
