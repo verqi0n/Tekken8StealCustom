@@ -470,8 +470,19 @@ void DrawMatchOutfitSection() {
     if (!outbound::IsActive()) {
         ImGui::TextDisabled("Not available in this game version: outfits are sent to other players as they are.");
     } else {
-        ImGui::TextUnformatted("In matchmaking, the server gets your character's default costume instead of an "
-                               "outfit with locked parts.");
+        const bool matchmaking = outbound::CoversMatchmaking();
+        const bool sessions = outbound::CoversSessions();
+        ImGui::TextUnformatted(matchmaking && sessions
+                                   ? "In online matches, other players get your character's default costume "
+                                     "instead of an outfit with locked parts."
+                                   : matchmaking
+                                         ? "In ranked and quick matches, other players get your character's default "
+                                           "costume instead of an outfit with locked parts."
+                                         : "In player matches, other players get your character's default costume "
+                                           "instead of an outfit with locked parts.");
+        if (!matchmaking)
+            ImGui::TextDisabled("Ranked and quick matches are not covered in this game version.");
+        if (!sessions) ImGui::TextDisabled("Player matches are not covered in this game version.");
         const outbound::Replacement last = outbound::Last();
         if (last.valid) {
             const ULONGLONG minutes = (GetTickCount64() - last.tick) / 60000;
@@ -652,7 +663,12 @@ void DrawLockedParts() {
             ImGui::Bullet();
             ImGui::TextColored(kRed, "%s", part.name.c_str());
         }
-        if (outbound::IsActive()) ImGui::TextDisabled("Matchmaking will get the default costume.");
+        if (outbound::CoversMatchmaking() && outbound::CoversSessions())
+            ImGui::TextDisabled("Other players will see the default costume.");
+        else if (outbound::CoversMatchmaking())
+            ImGui::TextDisabled("Ranked and quick matches will get the default costume.");
+        else if (outbound::CoversSessions())
+            ImGui::TextDisabled("Player matches will get the default costume.");
         ImGui::PopTextWrapPos();
     }
     if (unlock::IsActive()) ImGui::TextDisabled("Every part can be equipped while customizing.");
