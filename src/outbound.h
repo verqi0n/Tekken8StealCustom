@@ -17,19 +17,22 @@
 // is left alone, so the local game keeps loading and showing the outfit; and when the host of
 // a session answers "you wear the default costume", the outfit is put back in the local match
 // data.
+//
+// With config::ForceDefault() the same happens to every custom outfit, locked parts or not.
+// Preset costumes are never changed.
 namespace outbound {
 
 struct Replacement {
     bool valid = false;
-    int chara = -1;
-    int lockedParts = 0;
+    int chara = -1;       // -1 when the character could not be told
+    int lockedParts = 0;  // 0 when it was replaced only because every custom outfit is
     unsigned long long tick = 0;  // GetTickCount64() when it happened
 };
 
 // Installs the hooks. Must run after render::Install (which initializes MinHook).
 bool Install();
 
-// Outfits with locked parts are replaced somewhere: in matchmaking, in sessions or in both.
+// Outfits are replaced somewhere: in matchmaking, in sessions or in both.
 bool IsActive();
 
 // They are replaced in ranked and quick matches (the matchmaking request).

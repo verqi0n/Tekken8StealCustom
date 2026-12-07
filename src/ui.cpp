@@ -465,32 +465,42 @@ void DrawSlotSection() {
 }
 
 void DrawMatchOutfitSection() {
-    ImGui::SeparatorText("Outfits with locked parts");
+    ImGui::SeparatorText("Outfits in online matches");
     ImGui::PushTextWrapPos(0.0f);
     if (!outbound::IsActive()) {
         ImGui::TextDisabled("Not available in this game version: outfits are sent to other players as they are.");
     } else {
         const bool matchmaking = outbound::CoversMatchmaking();
         const bool sessions = outbound::CoversSessions();
-        ImGui::TextUnformatted(matchmaking && sessions
-                                   ? "In online matches, other players get your character's default costume "
-                                     "instead of an outfit with locked parts."
-                                   : matchmaking
-                                         ? "In ranked and quick matches, other players get your character's default "
-                                           "costume instead of an outfit with locked parts."
-                                         : "In player matches, other players get your character's default costume "
-                                           "instead of an outfit with locked parts.");
+        bool always = config::ForceDefault();
+        ImGui::Text("%s, other players get your character's default costume instead of %s. You keep seeing "
+                    "your outfit.",
+                    matchmaking && sessions ? "In online matches"
+                                            : matchmaking ? "In ranked and quick matches" : "In player matches",
+                    always ? "any custom outfit" : "an outfit with locked parts");
         if (!matchmaking)
             ImGui::TextDisabled("Ranked and quick matches are not covered in this game version.");
         if (!sessions) ImGui::TextDisabled("Player matches are not covered in this game version.");
+
+        if (ImGui::Checkbox("Always send the default costume", &always)) {
+            config::SetForceDefault(always);
+            LOG("Default costume for every custom outfit: %s", always ? "on" : "off");
+        }
+        HelpMarker("For tournaments that do not allow custom outfits. Other players get the default costume "
+                   "instead of any custom outfit, also when you own every part of it. Preset costumes are sent "
+                   "as they are. The choice is kept the next time you start the game.");
+
         const outbound::Replacement last = outbound::Last();
         if (last.valid) {
             const ULONGLONG minutes = (GetTickCount64() - last.tick) / 60000;
             const std::string when = minutes == 0 ? "just now" : std::to_string(minutes) + " min ago";
-            ImGui::TextColored(kGreen, "Last sent as default: %s outfit with %d locked part%s (%s)",
-                               game::CharacterName(last.chara).c_str(), last.lockedParts,
-                               last.lockedParts == 1 ? "" : "s",
-                               when.c_str());
+            const std::string who = last.chara >= 0 ? game::CharacterName(last.chara) + " outfit" : "An outfit";
+            if (last.lockedParts > 0) {
+                ImGui::TextColored(kGreen, "Last sent as default: %s with %d locked part%s (%s)", who.c_str(),
+                                   last.lockedParts, last.lockedParts == 1 ? "" : "s", when.c_str());
+            } else {
+                ImGui::TextColored(kGreen, "Last sent as default: %s (%s)", who.c_str(), when.c_str());
+            }
         } else {
             ImGui::TextDisabled("Nothing was replaced in this session yet.");
         }
@@ -636,6 +646,14 @@ void RefreshLockedParts() {
     for (const auto& part : g_editor.locked) render::RequestGlyphs(part.name);
 }
 
+// What other players get for an outfit that is replaced, or nullptr when none is.
+const char* ReplacedNote() {
+    if (outbound::CoversMatchmaking() && outbound::CoversSessions()) return "Other players will see the default costume.";
+    if (outbound::CoversMatchmaking()) return "Ranked and quick matches will get the default costume.";
+    if (outbound::CoversSessions()) return "Player matches will get the default costume.";
+    return nullptr;
+}
+
 void DrawLockedParts() {
     if (!g_editor.active) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -657,18 +675,14 @@ void DrawLockedParts() {
         ImGui::TextDisabled("Waiting for the slot data...");
     } else if (g_editor.locked.empty()) {
         ImGui::TextColored(kGreen, "You own every part of this outfit");
+        if (config::ForceDefault() && ReplacedNote()) ImGui::TextDisabled("%s", ReplacedNote());
     } else {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 22.0f);
         for (const auto& part : g_editor.locked) {
             ImGui::Bullet();
             ImGui::TextColored(kRed, "%s", part.name.c_str());
         }
-        if (outbound::CoversMatchmaking() && outbound::CoversSessions())
-            ImGui::TextDisabled("Other players will see the default costume.");
-        else if (outbound::CoversMatchmaking())
-            ImGui::TextDisabled("Ranked and quick matches will get the default costume.");
-        else if (outbound::CoversSessions())
-            ImGui::TextDisabled("Player matches will get the default costume.");
+        if (ReplacedNote()) ImGui::TextDisabled("%s", ReplacedNote());
         ImGui::PopTextWrapPos();
     }
     if (unlock::IsActive()) ImGui::TextDisabled("Every part can be equipped while customizing.");

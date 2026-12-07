@@ -45,7 +45,8 @@ when they are first needed. Arabic text is shown with the letters unjoined.
 
 When the outfit you take into an online match has parts you have not unlocked, other players get
 your character's default costume instead. Your own match data is not touched, so you keep seeing
-the outfit. Outfits whose parts are all unlocked are sent as they are.
+the outfit. Outfits whose parts are all unlocked are sent as they are, unless you ask for the
+default costume every time (see below).
 
 This covers every way the costume leaves the game for a match:
 
@@ -58,12 +59,20 @@ This covers every way the costume leaves the game for a match:
 Ghost data and the profile avatar are written by the same game function as the session player
 data, so they carry the default costume as well.
 
-Replay data is not covered: the mod does not change what the game records of a match.
+Replays of those matches show the default costume as well.
 
 The StealCustom window shows the last outfit that was replaced, and the locked-parts panel tells
 you when the slot you are editing will be seen as the default costume. `StealCustom.log` lists
 every replacement with the parts that caused it, and every time your outfit was kept after the
 host of a session sent it back as the default costume.
+
+### Tournaments without custom outfits
+
+The StealCustom window has a checkbox, **Always send the default costume**, which is off unless
+you turn it on. With it, other players get the default costume instead of any custom outfit,
+also when you own every part of it, while you keep seeing your outfit. Preset costumes are sent
+as they are. The choice is saved in `StealCustom.ini` (`ForceDefault`), so it is still on the
+next time you start the game: turn it off again when the tournament is over.
 
 ## Files
 
@@ -72,7 +81,7 @@ Everything is stored next to the mod, in `plugins/StealCustom/`:
 | Path | Content |
 | --- | --- |
 | `outfits/*.t8outfit` | Saved outfits. You can copy, rename, back up and share them. |
-| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert) and `UiScale` (`0` = automatic). |
+| `StealCustom.ini` | `ToggleKey` (virtual-key code, default `0x2D` = Insert), `UiScale` (`0` = automatic) and `ForceDefault` (`1` = always send the default costume; set by the checkbox). |
 | `StealCustom.log` | Diagnostic log. |
 | `imgui.ini` | Window position and size. |
 
@@ -123,7 +132,8 @@ gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
   locked parts is replaced by a default costume entry (`costumeType` 0). A fourth hook, on the
   function that applies a received profile blob, puts the outfit back in the local match data
   when the blob describes the local player (same account id) and says "default costume".
-  The three session hooks are installed together or not at all.
+  The three session hooks are installed together or not at all. With `ForceDefault`, every
+  custom outfit is replaced, locked parts or not.
 - `src/unlock.cpp` hooks the two game functions that read the unlock bits of the save data
   ("is it unlocked" and "lock state"). While the editor global is set they answer "unlocked"
   for the player's own table; otherwise they return what the game computed.

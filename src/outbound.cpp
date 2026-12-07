@@ -10,6 +10,7 @@
 
 #include <MinHook.h>
 
+#include "config.h"
 #include "game.h"
 #include "log.h"
 #include "memory.h"
@@ -136,32 +137,46 @@ void MakeDefault(Entry& entry) {
 // Decides what leaves the game for the entry at `address`. Returns true when it must be
 // replaced, with `out` holding the default costume to send instead. `knownChara` is the
 // character that wears it when the caller can tell, or -1.
+//
+// A custom outfit is replaced when it has locked parts, and always when the player asked for
+// that. Without the option, an outfit that cannot be checked is sent as it is.
 bool ReplacementFor(const uint8_t* address, const char* route, Entry& out, int knownChara = -1) {
     out.resize(game::kEntrySize);
     if (!mem::SafeCopy(out.data(), address, game::kEntrySize) || !IsCustom(out)) return false;
 
     const uint8_t* slot = out.data() + game::kEntrySlot;
-    const std::string what = std::string("Outgoing custom outfit (") + route + ")";
     const int chara = knownChara >= 0 && knownChara < game::kMaxCharacters
                           ? knownChara
                           : game::OutfitCharacter(address + game::kEntrySlot, slot);
-    if (chara < 0) {
-        LogOnce(route, what + " of an unknown character: sent unchanged");
-        return false;
-    }
+    const std::string what = std::string("Outgoing custom outfit (") + route + ") of " +
+                             (chara >= 0 ? game::CharacterName(chara) : std::string("an unknown character"));
+    const bool always = config::ForceDefault();
+
     std::vector<parts::LockedPart> locked;
-    if (!parts::LockedInSlot(chara, slot, locked)) {
-        LogOnce(route, what + " of " + game::CharacterName(chara) + " could not be checked: sent unchanged");
-        return false;
-    }
-    if (locked.empty()) {
-        LogOnce(route, what + " of " + game::CharacterName(chara) + " has no locked parts: sent unchanged");
-        return false;
+    const bool checked = chara >= 0 && parts::LockedInSlot(chara, slot, locked);
+    if (!always) {
+        if (chara < 0) {
+            LogOnce(route, what + ": sent unchanged");
+            return false;
+        }
+        if (!checked) {
+            LogOnce(route, what + " could not be checked: sent unchanged");
+            return false;
+        }
+        if (locked.empty()) {
+            LogOnce(route, what + " has no locked parts: sent unchanged");
+            return false;
+        }
     }
 
-    std::string line = what + " of " + game::CharacterName(chara) + " has " + std::to_string(locked.size()) +
-                       " locked part(s), sent as the default costume: ";
-    for (size_t i = 0; i < locked.size(); ++i) line += (i ? ", " : "") + locked[i].name;
+    std::string line;
+    if (locked.empty()) {
+        line = what + (checked ? " has no locked parts" : " could not be checked") +
+               ", sent as the default costume because every custom outfit is";
+    } else {
+        line = what + " has " + std::to_string(locked.size()) + " locked part(s), sent as the default costume: ";
+        for (size_t i = 0; i < locked.size(); ++i) line += (i ? ", " : "") + locked[i].name;
+    }
     LogOnce(route, line);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -329,7 +344,7 @@ bool __fastcall HkApplyProfile(uint8_t* context, uint8_t* profile) {
         std::lock_guard<std::mutex> lock(g_mutex);
         keptChara = g_keptChara;
     }
-    if (mem::SafeRead(profile + kProfileChara, chara) && chara != keptChara) {
+    if (keptChara >= 0 && mem::SafeRead(profile + kProfileChara, chara) && chara != keptChara) {
         LogOnce("received profile", "The host sent your costume for another character: applied as it is");
         return result;
     }
@@ -496,6 +511,7 @@ bool Install() {
     LOG("Default costume for outfits with locked parts: ranked and quick matches %s, player matches %s",
         g_matchmaking ? "on" : "unavailable in this game version",
         g_sessions ? "on" : "unavailable in this game version");
+    LOG("Default costume for every custom outfit: %s", config::ForceDefault() ? "on" : "off");
     return IsActive();
 }
 
