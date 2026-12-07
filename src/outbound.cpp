@@ -1,6 +1,7 @@
 #include "outbound.h"
 
 #include <cstring>
+#include <intrin.h>
 #include <map>
 #include <mutex>
 #include <string>
@@ -19,7 +20,8 @@ namespace {
 using Entry = std::vector<uint8_t>;  // game::kEntrySize bytes
 
 // bool WriteCostumeJson(costumeType, entry, banFlag, jsonValue). The type argument repeats
-// entry+0x10 and is not used; a null entry writes an empty object.
+// entry+0x10 and is not used; a null entry writes an empty object. Not everything it writes
+// leaves the game, see g_jsonSenders.
 using WriteJsonFn = bool(__fastcall*)(uint32_t costumeType, const uint8_t* entry, const uint8_t* banFlag, void* json);
 // void* RequestToJson(request, json): virtual serializer of the matchmaking player-data request
 // (API 0x131). It writes the costume itself, without going through WriteCostumeJson.
@@ -62,6 +64,20 @@ BuildProfileFn oBuildProfile = nullptr;
 ApplyProfileFn oApplyProfile = nullptr;
 ConstructEntryFn g_constructEntry = nullptr;
 uint8_t** g_sessionPlayers = nullptr;  // the game's pointer to the session player list
+
+// The callers of the JSON writer that send what it writes to the server, known by the address
+// their call returns to. The writer has two more callers that must be left alone: the function
+// the game's screens use to draw a session player (GetCharaCustomizeJson), where a replaced
+// costume would show up on this PC, and one that writes the opponent's costume.
+struct JsonSender {
+    const char* route;
+    const uint8_t* returnAddress;
+};
+JsonSender g_jsonSenders[] = {
+    {"session player data", nullptr},  // player matches and online practice
+    {"ghost data", nullptr},
+    {"profile avatar", nullptr},
+};
 bool g_matchmaking = false;            // the matchmaking request hook is in
 bool g_sessions = false;               // the three session hooks are in
 
@@ -163,10 +179,20 @@ bool ReplacementFor(const uint8_t* address, const char* route, Entry& out, int k
 // ---------------------------------------------------------------------------
 // Costume as JSON
 // ---------------------------------------------------------------------------
+// The route of the sender whose call to the JSON writer returns to `returnAddress`, or nullptr
+// when the caller keeps the JSON in the game.
+const char* SenderRoute(const void* returnAddress) {
+    for (const JsonSender& sender : g_jsonSenders) {
+        if (sender.returnAddress && sender.returnAddress == returnAddress) return sender.route;
+    }
+    return nullptr;
+}
+
 bool __fastcall HkWriteJson(uint32_t costumeType, const uint8_t* entry, const uint8_t* banFlag, void* json) {
-    if (entry && g_sessions) {
+    const char* route = entry && g_sessions ? SenderRoute(_ReturnAddress()) : nullptr;
+    if (route) {
         Entry replacement;
-        if (ReplacementFor(entry, "server data", replacement))
+        if (ReplacementFor(entry, route, replacement))
             return oWriteJson(game::kCostumeDefault, replacement.data(), banFlag, json);
     }
     return oWriteJson(costumeType, entry, banFlag, json);
@@ -353,6 +379,29 @@ void Discard(const PendingHook& hook) {
     MH_DisableHook(hook.target);
     MH_RemoveHook(hook.target);
 }
+
+// Number of bytes a pattern describes.
+size_t PatternLength(const char* pattern) {
+    size_t length = 0;
+    for (const char* c = pattern; *c;) {
+        if (*c == ' ') {
+            ++c;
+            continue;
+        }
+        ++length;
+        while (*c && *c != ' ') ++c;
+    }
+    return length;
+}
+
+// Where a call returns to. `pattern` ends with the call (E8 and its four operand bytes), which
+// must go to `callee`. Returns nullptr when the call is not found.
+const uint8_t* ReturnAddressOfCall(const char* pattern, const uint8_t* callee) {
+    uint8_t* match = mem::FindPattern(pattern);
+    if (!match || !callee) return nullptr;
+    const int length = static_cast<int>(PatternLength(pattern));
+    return mem::Rip(match, length - 4, length) == callee ? match + length : nullptr;
+}
 }  // namespace
 
 bool Install() {
@@ -413,7 +462,31 @@ bool Install() {
                                  "48 33 C4 48 89 44 24 50 4C 8B F1 4C 8B EA 48 8B 49 10 48 85 C9 0F 84 ?? ?? ?? ?? "
                                  "E8 ?? ?? ?? ?? 48 8B F8 48 8D 88 40 01 00 00",
                                  &HkApplyProfile, reinterpret_cast<void**>(&oApplyProfile), apply);
-    g_sessions = jsonOk && buildOk && applyOk && Enable(json) && Enable(build) && Enable(apply);
+
+    // The calls to the JSON writer whose result is sent to the server.
+    // Session player data: mov rdx,[r13+20h]; test rdx,rdx; jz; mov ecx,[rdx+10h]; jmp; xor ecx,ecx;
+    // mov byte [rsp+20h],0; lea r9,[rbp+40h]; lea r8,[rsp+20h]; call
+    g_jsonSenders[0].returnAddress =
+        ReturnAddressOfCall("49 8B 55 20 48 85 D2 74 05 8B 4A 10 EB 02 33 C9 C6 44 24 20 00 4C 8D 4D 40 4C 8D 44 24 20 "
+                            "E8 ?? ?? ?? ??",
+                            json.target);
+    // Ghost data: lea r8,[r15+0A50h]; lea rdx,[r15+0A60h]; lea r9,[rbp+130h]; mov ecx,[r15+0A70h]; call
+    g_jsonSenders[1].returnAddress =
+        ReturnAddressOfCall("4D 8D 87 50 0A 00 00 49 8D 97 60 0A 00 00 4C 8D 8D 30 01 00 00 41 8B 8F 70 0A 00 00 "
+                            "E8 ?? ?? ?? ??",
+                            json.target);
+    // Profile avatar: xor edx,edx; mov rcx,rbx; call GetEntry; lea r8,[r13+11Dh]; lea r9,[rbp+20h];
+    // mov rdx,rax; mov ecx,edi; call
+    g_jsonSenders[2].returnAddress =
+        ReturnAddressOfCall("33 D2 48 8B CB E8 ?? ?? ?? ?? 4D 8D 85 1D 01 00 00 4C 8D 4D 20 48 8B D0 8B CF E8 ?? ?? ?? ??",
+                            json.target);
+    for (const JsonSender& sender : g_jsonSenders) {
+        if (jsonOk && !sender.returnAddress) LOG("Costume JSON of the %s not found: sent as it is", sender.route);
+    }
+    // Without the session player data the other two session hooks would act on their own.
+    const bool sendersOk = g_jsonSenders[0].returnAddress != nullptr;
+
+    g_sessions = jsonOk && sendersOk && buildOk && applyOk && Enable(json) && Enable(build) && Enable(apply);
     if (!g_sessions) {
         Discard(json);
         Discard(build);

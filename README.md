@@ -116,6 +116,8 @@ gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
 - `src/outbound.cpp` hooks the places where the player's costume leaves the game. Two of them
   write it as JSON (`costumeType` plus the item lists): the serializer of the matchmaking
   request, and the JSON writer used for session player data, ghost data and the profile avatar.
+  That writer also produces JSON the game keeps for its own screens, so the hook only acts
+  when one of those three senders calls it.
   The third builds the profile blobs of the message a session host sends when a match starts,
   which hold a raw copy of the costume. In all three a custom outfit (`costumeType` 50) with
   locked parts is replaced by a default costume entry (`costumeType` 0). A fourth hook, on the

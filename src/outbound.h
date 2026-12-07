@@ -7,7 +7,8 @@
 //     server when a match is set up and which the opponent's game loads. Ranked and quick
 //     matches send it with a request that has a serializer of its own. Player matches (sessions)
 //     and online practice send it through a JSON writer the game also uses for ghost data and
-//     the profile avatar.
+//     the profile avatar, and for JSON that stays in the game (its own screens draw the players
+//     of a session from it). Only what the three senders write is changed.
 //   - as a raw copy inside the "owner_profile"/"guest_profile" blobs of the message the host of
 //     a session sends when a match starts. Everybody else in the session applies both blobs to
 //     its own match data, including the player the second blob describes.
