@@ -1,6 +1,7 @@
 #include "outbound.h"
 
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -17,28 +18,73 @@ namespace outbound {
 namespace {
 using Entry = std::vector<uint8_t>;  // game::kEntrySize bytes
 
+// bool WriteCostumeJson(costumeType, entry, banFlag, jsonValue). The type argument repeats
+// entry+0x10 and is not used; a null entry writes an empty object.
+using WriteJsonFn = bool(__fastcall*)(uint32_t costumeType, const uint8_t* entry, const uint8_t* banFlag, void* json);
 // void* RequestToJson(request, json): virtual serializer of the matchmaking player-data request
-// (API 0x131). It writes the costume as JSON itself.
+// (API 0x131). It writes the costume itself, without going through WriteCostumeJson.
 using RequestToJsonFn = void*(__fastcall*)(uint8_t* request, void* json);
+// Profile** BuildProfile(Profile** out, playerId): allocates the profile blob of a session player.
+using BuildProfileFn = uint8_t**(__fastcall*)(uint8_t** out, int playerId);
+// bool ApplyProfile(context, profile): writes a received profile blob into the match data.
+using ApplyProfileFn = bool(__fastcall*)(uint8_t* context, uint8_t* profile);
 // Entry* ConstructEntry(entry): the game's constructor, gives a default costume entry.
 using ConstructEntryFn = uint8_t*(__fastcall*)(uint8_t* entry);
 
+// Session players: a global list (vector of pointers) the game searches by player id. Id 1 is
+// the local player; the others are created for the players a received profile describes.
+constexpr int kLocalPlayerId = 1;
+constexpr size_t kPlayerId = 0x08;      // int32
+constexpr size_t kPlayerSide = 0x18;    // int8, index of the player's entry in the battle setup
+constexpr size_t kPlayerUserId = 0x60;  // std::string, the account id in decimal
+constexpr size_t kMaxSessionPlayers = 64;
 // Matchmaking request
 constexpr size_t kRequestEntry = 0x28;  // pointer to the costume entry it serializes
+// Profile blob
+constexpr size_t kProfileChara = 0x00;        // int32
+constexpr size_t kProfileCostumeType = 0x04;  // uint32, repeats the entry's costume type
+constexpr size_t kProfileEntry = 0x100;
+constexpr size_t kProfileUserId = 0x6868;  // NUL-terminated copy of the player's account id
+constexpr size_t kProfileUserIdSize = 19;
+// ApplyProfile context
+constexpr size_t kContextPlayer = 0x10;  // session player the profile belongs to
+constexpr size_t kContextSetup = 0x18;   // battle setup
+// Battle setup
+constexpr size_t kSetupFirstEntry = 0x6E0;
+constexpr int kSetupEntryCount = 3;
 
+// How long an identical log line of the same route is held back.
+constexpr ULONGLONG kLogRepeatMs = 60000;
+
+WriteJsonFn oWriteJson = nullptr;
 RequestToJsonFn oRequestToJson = nullptr;
+BuildProfileFn oBuildProfile = nullptr;
+ApplyProfileFn oApplyProfile = nullptr;
 ConstructEntryFn g_constructEntry = nullptr;
-bool g_installed = false;
+uint8_t** g_sessionPlayers = nullptr;  // the game's pointer to the session player list
+bool g_matchmaking = false;            // the matchmaking request hook is in
+bool g_sessions = false;               // the three session hooks are in
+
+struct LoggedLine {
+    std::string text;
+    ULONGLONG tick = 0;
+};
 
 std::mutex g_mutex;
 Replacement g_last;
-std::string g_lastLog;
+Entry g_keptEntry;    // the last outfit that was replaced on its way out, as the game held it
+int g_keptChara = -1; // and the character that wears it
+std::map<std::string, LoggedLine> g_logged;
 
-// Logs a line unless it repeats the previous one (the request is sent over and over).
-void LogOnce(const std::string& line) {
+// Logs a line unless the same route logged the same line a moment ago (some requests are sent
+// over and over).
+void LogOnce(const std::string& route, const std::string& line) {
+    const ULONGLONG now = GetTickCount64();
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (line == g_lastLog) return;
-    g_lastLog = line;
+    LoggedLine& last = g_logged[route];
+    if (last.text == line && now - last.tick < kLogRepeatMs) return;
+    last.text = line;
+    last.tick = now;
     LOG("%s", line.c_str());
 }
 
@@ -72,34 +118,39 @@ void MakeDefault(Entry& entry) {
 }
 
 // Decides what leaves the game for the entry at `address`. Returns true when it must be
-// replaced, with `out` holding the default costume to send instead.
-bool ReplacementFor(const uint8_t* address, const char* route, Entry& out) {
+// replaced, with `out` holding the default costume to send instead. `knownChara` is the
+// character that wears it when the caller can tell, or -1.
+bool ReplacementFor(const uint8_t* address, const char* route, Entry& out, int knownChara = -1) {
     out.resize(game::kEntrySize);
     if (!mem::SafeCopy(out.data(), address, game::kEntrySize) || !IsCustom(out)) return false;
 
     const uint8_t* slot = out.data() + game::kEntrySlot;
     const std::string what = std::string("Outgoing custom outfit (") + route + ")";
-    const int chara = game::OutfitCharacter(address + game::kEntrySlot, slot);
+    const int chara = knownChara >= 0 && knownChara < game::kMaxCharacters
+                          ? knownChara
+                          : game::OutfitCharacter(address + game::kEntrySlot, slot);
     if (chara < 0) {
-        LogOnce(what + " of an unknown character: sent unchanged");
+        LogOnce(route, what + " of an unknown character: sent unchanged");
         return false;
     }
     std::vector<parts::LockedPart> locked;
     if (!parts::LockedInSlot(chara, slot, locked)) {
-        LogOnce(what + " of " + game::CharacterName(chara) + " could not be checked: sent unchanged");
+        LogOnce(route, what + " of " + game::CharacterName(chara) + " could not be checked: sent unchanged");
         return false;
     }
     if (locked.empty()) {
-        LogOnce(what + " of " + game::CharacterName(chara) + " has no locked parts: sent unchanged");
+        LogOnce(route, what + " of " + game::CharacterName(chara) + " has no locked parts: sent unchanged");
         return false;
     }
 
     std::string line = what + " of " + game::CharacterName(chara) + " has " + std::to_string(locked.size()) +
                        " locked part(s), sent as the default costume: ";
     for (size_t i = 0; i < locked.size(); ++i) line += (i ? ", " : "") + locked[i].name;
-    LogOnce(line);
+    LogOnce(route, line);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        g_keptEntry = out;
+        g_keptChara = chara;
         g_last.valid = true;
         g_last.chara = chara;
         g_last.lockedParts = static_cast<int>(locked.size());
@@ -107,6 +158,18 @@ bool ReplacementFor(const uint8_t* address, const char* route, Entry& out) {
     }
     MakeDefault(out);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Costume as JSON
+// ---------------------------------------------------------------------------
+bool __fastcall HkWriteJson(uint32_t costumeType, const uint8_t* entry, const uint8_t* banFlag, void* json) {
+    if (entry && g_sessions) {
+        Entry replacement;
+        if (ReplacementFor(entry, "server data", replacement))
+            return oWriteJson(game::kCostumeDefault, replacement.data(), banFlag, json);
+    }
+    return oWriteJson(costumeType, entry, banFlag, json);
 }
 
 void* __fastcall HkRequestToJson(uint8_t* request, void* json) {
@@ -121,7 +184,7 @@ void* __fastcall HkRequestToJson(uint8_t* request, void* json) {
     // serialized, then put the pointer back.
     uint8_t* substitute = replacement.data();
     if (!mem::SafeCopy(request + kRequestEntry, &substitute, sizeof(substitute))) {
-        LogOnce("The matchmaking request could not be changed: sent unchanged");
+        LogOnce("matchmaking request", "The matchmaking request could not be changed: sent unchanged");
         return oRequestToJson(request, json);
     }
     void* result = oRequestToJson(request, json);
@@ -129,17 +192,166 @@ void* __fastcall HkRequestToJson(uint8_t* request, void* json) {
     return result;
 }
 
-bool Hook(const char* name, const char* pattern, void* detour, void** original) {
-    uint8_t* target = mem::FindPattern(pattern);
-    if (!target) {
+// ---------------------------------------------------------------------------
+// Match start message of a session
+// ---------------------------------------------------------------------------
+uint8_t** __fastcall HkBuildProfile(uint8_t** out, int playerId) {
+    uint8_t** result = oBuildProfile(out, playerId);
+    // The host also builds the profile of its opponent; that one is not ours to change.
+    uint8_t* profile = nullptr;
+    if (!g_sessions || playerId != kLocalPlayerId || !out || !mem::SafeRead(out, profile) || !profile) return result;
+
+    LogOnce("session host", "Hosting a session match: building the match start message");
+    int chara = -1;
+    if (!mem::SafeRead(profile + kProfileChara, chara)) chara = -1;
+    Entry replacement;
+    if (ReplacementFor(profile + kProfileEntry, "match start message", replacement, chara)) {
+        const uint32_t type = game::kCostumeDefault;
+        mem::SafeCopy(profile + kProfileEntry, replacement.data(), game::kEntrySize);
+        mem::SafeCopy(profile + kProfileCostumeType, &type, sizeof(type));
+    }
+    return result;
+}
+
+// Account id of the local session player. False when it cannot be read.
+bool LocalUserId(std::string& id) {
+    uint8_t* list = nullptr;
+    uint8_t** begin = nullptr;
+    uint8_t** end = nullptr;
+    if (!g_sessionPlayers || !mem::SafeRead(g_sessionPlayers, list) || !list || !mem::SafeRead(list, begin) ||
+        !mem::SafeRead(list + sizeof(void*), end) || !begin || end < begin)
+        return false;
+    const size_t count = static_cast<size_t>(end - begin);
+    if (count > kMaxSessionPlayers) return false;
+    for (size_t i = 0; i < count; ++i) {
+        uint8_t* player = nullptr;
+        int playerId = 0;
+        if (!mem::SafeRead(begin + i, player) || !player || !mem::SafeRead(player + kPlayerId, playerId)) continue;
+        if (playerId == kLocalPlayerId) return mem::SafeReadStdString(player + kPlayerUserId, id) && !id.empty();
+    }
+    return false;
+}
+
+enum class Owner { Local, Other, Unknown };
+
+// Whose profile a blob is: the game stores the account id of the player it describes.
+Owner ProfileOwner(const uint8_t* profile) {
+    char raw[kProfileUserIdSize + 1] = {};
+    std::string local;
+    if (!mem::SafeCopy(raw, profile + kProfileUserId, kProfileUserIdSize) || raw[0] == '\0' || !LocalUserId(local))
+        return Owner::Unknown;
+    return local == raw ? Owner::Local : Owner::Other;
+}
+
+// The setup entry that holds the outfit last replaced on its way out, when the player still
+// wears it. Returns its index, or -1.
+int FindWornOutfit(const uint8_t* setup, Entry& worn) {
+    Entry kept;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        kept = g_keptEntry;
+    }
+    if (kept.size() != game::kEntrySize) return -1;
+    worn.resize(game::kEntrySize);
+    for (int i = 0; i < kSetupEntryCount; ++i) {
+        const uint8_t* entry = setup + kSetupFirstEntry + i * game::kEntrySize;
+        if (mem::SafeCopy(worn.data(), entry, game::kEntrySize) && IsCustom(worn) &&
+            game::SameOutfitItems(worn.data() + game::kEntrySlot, kept.data() + game::kEntrySlot))
+            return i;
+    }
+    return -1;
+}
+
+int8_t PlayerSide(const uint8_t* player) {
+    int8_t side = -1;
+    if (!mem::SafeRead(player + kPlayerSide, side) || side >= kSetupEntryCount) return -1;
+    return side;
+}
+
+bool __fastcall HkApplyProfile(uint8_t* context, uint8_t* profile) {
+    uint8_t* player = nullptr;
+    uint8_t* setup = nullptr;
+    if (!g_sessions || !context || !profile || !mem::SafeRead(context + kContextPlayer, player) || !player ||
+        !mem::SafeRead(context + kContextSetup, setup) || !setup)
+        return oApplyProfile(context, profile);
+
+    LogOnce("session guest", "A session host sent its match start message");
+    // Only a profile that describes the local player matters, and only while the outfit that
+    // was replaced on its way out is still the one being worn (the player may have picked the
+    // default costume since). When the game does not tell whose profile it is, it counts as
+    // ours if it is about to overwrite that very outfit.
+    Entry worn;
+    const int wornIndex = FindWornOutfit(setup, worn);
+    const Owner owner = wornIndex >= 0 ? ProfileOwner(profile) : Owner::Other;
+    const bool ours = owner == Owner::Local || (owner == Owner::Unknown && wornIndex == PlayerSide(player));
+
+    const bool result = oApplyProfile(context, profile);
+    if (!ours || !result) return result;
+
+    const int8_t side = PlayerSide(player);
+    if (side < 0) return result;
+    uint8_t* target = setup + kSetupFirstEntry + side * game::kEntrySize;
+    uint32_t type = game::kCostumeCustom;
+    if (!mem::SafeRead(target + game::kEntryCostumeType, type)) return result;
+    if (type != game::kCostumeDefault) {
+        LogOnce("received profile",
+                "The host sent your costume with type " + std::to_string(type) + ": applied as it is");
+        return result;
+    }
+    int chara = -1, keptChara = -1;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        keptChara = g_keptChara;
+    }
+    if (mem::SafeRead(profile + kProfileChara, chara) && chara != keptChara) {
+        LogOnce("received profile", "The host sent your costume for another character: applied as it is");
+        return result;
+    }
+
+    // The host answered with the default costume it was told about: keep showing the outfit.
+    // Only the costume goes back; the rest of the entry stays as the game just wrote it.
+    const bool ok = mem::SafeCopy(target + game::kEntryCostumeType, worn.data() + game::kEntryCostumeType,
+                                  sizeof(uint32_t)) &&
+                    mem::SafeCopy(target + game::kEntrySlot, worn.data() + game::kEntrySlot, game::kSlotSize);
+    LogOnce("received profile",
+            ok ? "The host sent back the default costume: the custom outfit stays in the local match data"
+               : "The host sent back the default costume and the custom outfit could not be restored");
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Installation
+// ---------------------------------------------------------------------------
+struct PendingHook {
+    const char* name = "";
+    uint8_t* target = nullptr;
+};
+
+// Finds a function and prepares its hook, without enabling it.
+bool Prepare(const char* name, const char* pattern, void* detour, void** original, PendingHook& hook) {
+    hook = {name, mem::FindPattern(pattern)};
+    if (!hook.target) {
         LOG("%s not found", name);
         return false;
     }
-    if (MH_CreateHook(target, detour, original) != MH_OK || MH_EnableHook(target) != MH_OK) {
+    if (MH_CreateHook(hook.target, detour, original) != MH_OK) {
         LOG("%s could not be hooked", name);
+        hook.target = nullptr;
         return false;
     }
     return true;
+}
+
+bool Enable(const PendingHook& hook) {
+    if (hook.target && MH_EnableHook(hook.target) == MH_OK) return true;
+    LOG("%s could not be enabled", hook.name);
+    return false;
+}
+
+void Discard(const PendingHook& hook) {
+    if (!hook.target) return;
+    MH_DisableHook(hook.target);
+    MH_RemoveHook(hook.target);
 }
 }  // namespace
 
@@ -159,19 +371,66 @@ bool Install() {
         LOG("Costume entry constructor not found (the default costume is built by hand)");
     }
 
+    // Session player list, as the profile builder reads it: mov [rsi],rdi; mov dword [rsp+70h],3;
+    // mov rcx,[g_sessionPlayers]; test rcx,rcx; jz; mov edx,r14d; call FindPlayer
+    if (uint8_t* m = mem::FindPattern("48 89 3E C7 44 24 70 03 00 00 00 48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? "
+                                      "41 8B D6 E8")) {
+        g_sessionPlayers = reinterpret_cast<uint8_t**>(mem::Rip(m, 14, 18));
+    } else {
+        LOG("Session player list not found (received profiles are matched by the outfit they overwrite)");
+    }
+
     // Matchmaking request serializer: lea rbp,[rsp-60h]; sub rsp,160h; cookie; mov r14,rdx;
     // mov [rsp+60h],rdx; mov rdi,rcx; mov [rsp+58h],rcx; mov [rsp+20h],rdx
-    const bool request = Hook("Matchmaking request serializer",
-                              "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 A0 48 81 EC 60 01 00 00 "
-                              "48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 50 4C 8B F2 48 89 54 24 60 48 8B F9 48 89 4C 24 58 "
-                              "48 89 54 24 20 33",
-                              &HkRequestToJson, reinterpret_cast<void**>(&oRequestToJson));
-    g_installed = request;
-    LOG("Default costume for outfits with locked parts: %s", g_installed ? "on" : "unavailable in this game version");
-    return g_installed;
+    PendingHook request;
+    g_matchmaking = Prepare("Matchmaking request serializer",
+                            "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 A0 48 81 EC 60 01 00 00 "
+                            "48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 50 4C 8B F2 48 89 54 24 60 48 8B F9 48 89 4C 24 58 "
+                            "48 89 54 24 20 33",
+                            &HkRequestToJson, reinterpret_cast<void**>(&oRequestToJson), request) &&
+                    Enable(request);
+
+    // The session hooks only make sense together: sending the default costume without keeping
+    // the outfit locally would also hide it from the player, and the other way round the outfit
+    // would still leave by the route that is not covered. So it is all three or none.
+    // JSON writer: saves the registers, reserves 0x260 bytes, sets the stack cookie, then
+    // mov rbx,r9; mov rdi,r8; mov r15,rdx; mov [rsp+40h],rdx; mov r13d,3
+    PendingHook json, build, apply;
+    const bool jsonOk = Prepare("Costume JSON writer",
+                                "48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 A0 FE FF FF 48 81 EC 60 02 00 00 "
+                                "48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 50 01 00 00 49 8B D9 49 8B F8 4C 8B FA 48 89 54 24 40 "
+                                "41 BD 03 00 00 00",
+                                &HkWriteJson, reinterpret_cast<void**>(&oWriteJson), json);
+    // Profile builder: mov r14d,edx; mov rsi,rcx; mov dword [rsp+70h],1; mov ecx,6890h; call alloc
+    const bool buildOk = Prepare("Profile builder",
+                                 "48 89 4C 24 08 53 55 56 57 41 56 48 83 EC 30 44 8B F2 48 8B F1 C7 44 24 70 01 00 00 00 "
+                                 "B9 90 68 00 00 E8",
+                                 &HkBuildProfile, reinterpret_cast<void**>(&oBuildProfile), build);
+    // Profile applier: mov r14,rcx; mov r13,rdx; mov rcx,[rcx+10h]; test rcx,rcx; jz; call;
+    // mov rdi,rax; lea rcx,[rax+140h]
+    const bool applyOk = Prepare("Profile applier",
+                                 "48 89 5C 24 18 48 89 6C 24 20 56 57 41 55 41 56 41 57 48 83 EC 60 48 8B 05 ?? ?? ?? ?? "
+                                 "48 33 C4 48 89 44 24 50 4C 8B F1 4C 8B EA 48 8B 49 10 48 85 C9 0F 84 ?? ?? ?? ?? "
+                                 "E8 ?? ?? ?? ?? 48 8B F8 48 8D 88 40 01 00 00",
+                                 &HkApplyProfile, reinterpret_cast<void**>(&oApplyProfile), apply);
+    g_sessions = jsonOk && buildOk && applyOk && Enable(json) && Enable(build) && Enable(apply);
+    if (!g_sessions) {
+        Discard(json);
+        Discard(build);
+        Discard(apply);
+    }
+
+    LOG("Default costume for outfits with locked parts: ranked and quick matches %s, player matches %s",
+        g_matchmaking ? "on" : "unavailable in this game version",
+        g_sessions ? "on" : "unavailable in this game version");
+    return IsActive();
 }
 
-bool IsActive() { return g_installed; }
+bool IsActive() { return g_matchmaking || g_sessions; }
+
+bool CoversMatchmaking() { return g_matchmaking; }
+
+bool CoversSessions() { return g_sessions; }
 
 Replacement Last() {
     std::lock_guard<std::mutex> lock(g_mutex);

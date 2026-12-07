@@ -43,18 +43,27 @@ when they are first needed. Arabic text is shown with the letters unjoined.
 
 ## Outfits with locked parts in matches
 
-When the outfit you take into matchmaking (ranked, quick or lobby match) has parts you have not
-unlocked, the request the game sends to the server carries your character's default costume
-instead. Your own match data is not touched. Outfits whose parts are all unlocked are sent as
-they are.
+When the outfit you take into an online match has parts you have not unlocked, other players get
+your character's default costume instead. Your own match data is not touched, so you keep seeing
+the outfit. Outfits whose parts are all unlocked are sent as they are.
 
-Only that matchmaking request is covered for now. Session and online practice player data,
-ghost data, the profile avatar and the message a session host sends when a match starts go out
-unchanged.
+This covers every way the costume leaves the game for a match:
+
+- Ranked and quick matches: the matchmaking request sent to the server.
+- Player matches and online practice: the session player data sent to the server, and the
+  message the host of the session sends to the other players when a match starts. That message
+  also tells every player what they wear themselves, so when the host answers with the default
+  costume, the mod puts your outfit back in your own match data.
+
+Ghost data and the profile avatar are written by the same game function as the session player
+data, so they carry the default costume as well.
+
+Replay data is not covered: the mod does not change what the game records of a match.
 
 The StealCustom window shows the last outfit that was replaced, and the locked-parts panel tells
 you when the slot you are editing will be seen as the default costume. `StealCustom.log` lists
-every replacement with the parts that caused it.
+every replacement with the parts that caused it, and every time your outfit was kept after the
+host of a session sent it back as the default costume.
 
 ## Files
 
@@ -104,10 +113,15 @@ gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
   decodes the item ids of the slot being edited and asks the game's own lookup functions for
   each item's record and whether it is unlocked. Names are read from the game's text tables,
   keyed by a CRC32-based hash of the text key.
-- `src/outbound.cpp` hooks the serializer of the matchmaking request, which writes the player's
-  costume as JSON (`costumeType` plus the item lists). A custom outfit (`costumeType` 50) with
-  locked parts is replaced by a default costume entry (`costumeType` 0) while the request is
-  written.
+- `src/outbound.cpp` hooks the places where the player's costume leaves the game. Two of them
+  write it as JSON (`costumeType` plus the item lists): the serializer of the matchmaking
+  request, and the JSON writer used for session player data, ghost data and the profile avatar.
+  The third builds the profile blobs of the message a session host sends when a match starts,
+  which hold a raw copy of the costume. In all three a custom outfit (`costumeType` 50) with
+  locked parts is replaced by a default costume entry (`costumeType` 0). A fourth hook, on the
+  function that applies a received profile blob, puts the outfit back in the local match data
+  when the blob describes the local player (same account id) and says "default costume".
+  The three session hooks are installed together or not at all.
 - `src/unlock.cpp` hooks the two game functions that read the unlock bits of the save data
   ("is it unlocked" and "lock state"). While the editor global is set they answer "unlocked"
   for the player's own table; otherwise they return what the game computed.

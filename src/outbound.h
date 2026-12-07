@@ -1,16 +1,21 @@
 #pragma once
 
-// Keeps outfits with locked parts out of matchmaking.
+// Keeps outfits with locked parts on this PC.
 //
-// When a ranked, quick or lobby match is set up, the game sends the server a request with the
-// player's costume (a "costume entry", see game.h) written as JSON: "costumeType" plus the item
-// lists. The serializer of that request is hooked. When the entry is a custom outfit with parts
-// the player has not unlocked, the request carries the character's default costume instead.
-// The game's own match data is left alone.
-//
-// Other ways a costume leaves the game are not covered for now: the shared JSON writer used by
-// session/online practice player data, ghost data and the profile avatar, and the profile blobs
-// a session host sends when a match starts.
+// A player's costume (a "costume entry", see game.h) leaves the game in two ways:
+//   - as JSON ("costumeType" plus the item lists), in the player data the game sends to the
+//     server when a match is set up and which the opponent's game loads. Ranked and quick
+//     matches send it with a request that has a serializer of its own. Player matches (sessions)
+//     and online practice send it through a JSON writer the game also uses for ghost data and
+//     the profile avatar.
+//   - as a raw copy inside the "owner_profile"/"guest_profile" blobs of the message the host of
+//     a session sends when a match starts. Everybody else in the session applies both blobs to
+//     its own match data, including the player the second blob describes.
+// All of them are hooked. When the entry is a custom outfit with parts the player has not
+// unlocked, what leaves is the character's default costume instead. The game's own match data
+// is left alone, so the local game keeps loading and showing the outfit; and when the host of
+// a session answers "you wear the default costume", the outfit is put back in the local match
+// data.
 namespace outbound {
 
 struct Replacement {
@@ -23,8 +28,15 @@ struct Replacement {
 // Installs the hooks. Must run after render::Install (which initializes MinHook).
 bool Install();
 
-// The hook is installed.
+// Outfits with locked parts are replaced somewhere: in matchmaking, in sessions or in both.
 bool IsActive();
+
+// They are replaced in ranked and quick matches (the matchmaking request).
+bool CoversMatchmaking();
+
+// They are replaced in player matches and online practice (the session player data and the
+// match start message). These hooks only work together, so it is all of them or none.
+bool CoversSessions();
 
 // The last outfit that was sent as the default costume.
 Replacement Last();
