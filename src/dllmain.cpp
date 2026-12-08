@@ -9,6 +9,7 @@
 #include "outfit_store.h"
 #include "parts.h"
 #include "render_hook.h"
+#include "startup_check.h"
 #include "unlock.h"
 
 namespace {
@@ -36,6 +37,8 @@ DWORD WINAPI MainThread(LPVOID) {
     if (!game::Init()) LOG("Game data could not be located");
     parts::Init();
     if (!render::Install()) LOG("Overlay could not be installed");
+    // First of the game hooks: the game runs these checks once, right after reading its save data.
+    startup::Install();
     outbound::Install();
     unlock::Install();
     return 0;

@@ -29,8 +29,8 @@ belongs to that character.
 While you customize a character, every customization part is shown and can be equipped,
 including the ones you have not unlocked or bought. Nothing is unlocked for real: the save data
 is not changed, and as soon as you leave the editor the parts you do not own are locked again.
-An outfit saved with such parts keeps them; see the two sections below for how the mod tells
-you about them and what other players see.
+An outfit saved with such parts keeps them; see the sections below for how the mod tells you
+about them, what it means for your save data and what other players see.
 
 ## Locked parts
 
@@ -40,6 +40,34 @@ says so.
 
 Names in Japanese, Chinese, Korean or Thai use the matching Windows fonts, which are loaded
 when they are first needed. Arabic text is shown with the letters unjoined.
+
+## Outfits with locked parts and your save data
+
+**Read this before you save an outfit with parts you have not unlocked, or one copied from
+another player.**
+
+When TEKKEN 8 starts, it checks the customization data it has just read. If any slot holds a
+part that is locked, the game says that the save data is damaged and only offers to recreate it,
+which erases your outfits. Default parts and parts sold in the shop are not checked, so an
+outfit with shop parts you never bought does not trigger this; parts that have to be earned do.
+
+The mod skips that check, so with the mod loaded the game starts as usual and your outfits stay
+as they are. The save files themselves are not changed. That means:
+
+- If the game starts **without the mod** while a slot holds such an outfit, the message appears.
+  This happens when you remove the mod or the ASI loader, and it can happen after a game update
+  until the mod is updated too (`StealCustom.log` then says that the start-up checks are
+  unavailable).
+- If you see the message, **do not let the game recreate the save data**. Close the game
+  (Alt+F4), put the mod back and start it again. The save files are not touched until you
+  accept.
+- Before you stop using the mod, open **Customization** with the mod loaded and, for every
+  outfit the **Locked parts** panel complains about, take those parts off or delete the outfit,
+  then save the slot.
+
+The same check also fails when a shared slot and its owner do not agree, which can happen when
+you overwrite a shared slot with the mod and never save it in **Customization**. The mod skips
+that part of the check too.
 
 ## Outfits with locked parts in matches
 
@@ -137,6 +165,9 @@ gh attestation verify StealCustom.asi --repo verqi0n/Tekken8StealCustom
 - `src/unlock.cpp` hooks the two game functions that read the unlock bits of the save data
   ("is it unlocked" and "lock state"). While the editor global is set they answer "unlocked"
   for the player's own table; otherwise they return what the game computed.
+- `src/startup_check.cpp` hooks the two checks the game runs on the customization data right
+  after reading its save files (locked parts in a slot, and shared slots against their owners)
+  and makes them answer "fine". The game's own answer is only written to the log.
 - `src/ui.cpp` contains the window. `src/outfit_store.cpp` reads and writes outfit files.
   `src/memory.cpp` has the SEH-protected reads and the signature scanner.
 
